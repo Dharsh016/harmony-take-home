@@ -40,11 +40,30 @@ class MemoryService:
     def today(self) -> date:
         return self._today or date.today()
 
+    def _stamp(self) -> str | None:
+        # Real clock in production; the simulated day when replaying old chats.
+        return f"{self._today.isoformat()}T12:00:00+00:00" if self._today else None
+
     # ---- 2. use memories --------------------------------------------------
     def start_conversation(self, user_id: str, conversation_id: str, first_message: str) -> tuple[Session, str]:
         core, rel = retrieval.select(self.store.list(user_id), first_message, self.today())
         s = Session(user_id, conversation_id, shown=[m.key for m in core + rel])
+        if s.shown:
+            self.store.mark_used(user_id, s.shown, self._stamp())
         return s, retrieval.render(core, rel)
+
+    # ---- fading -------------------------------------------------------------
+    def prune(self, user_id: str, max_idle_days: int = 180) -> list[str]:
+        """Delete memories that expired or haven't been used for max_idle_days.
+        How-to-answer preferences (always_on) are kept: they are used in every chat."""
+        today, gone = self.today(), []
+        for m in self.store.list(user_id):
+            idle = retrieval.last_active(m)
+            stale = (not m.always_on and idle is not None and (today - idle).days > max_idle_days)
+            if retrieval.is_expired(m, today) or stale:
+                self.store.delete(user_id, m.key)
+                gone.append(m.text)
+        return gone
 
     # ---- 3. forget in chat (synchronous, before the reply) -----------------
     def on_user_message(self, s: Session, message: str) -> list[str]:
@@ -102,7 +121,7 @@ class MemoryService:
             self.store.upsert(Memory(
                 user_id=conv.user_id, key=op.key, text=op.text, category=op.category,
                 sensitive=op.sensitive, always_on=op.always_on, keywords=op.keywords,
-                expires_at=op.expires_at, source=conv.conversation_id))
+                expires_at=op.expires_at, source=conv.conversation_id), self._stamp())
             log.applied.append(f"{'update' if op.key in by_key else 'add'} {op.key}: {op.text}")
             by_key.setdefault(op.key, None)  # type: ignore[arg-type]
         return log

@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS memories (
     source TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    last_used_at TEXT,
+    use_count INTEGER NOT NULL DEFAULT 0,
     UNIQUE(user_id, key)
 );
 -- Tombstones hold only the key (never the content) so a forgotten fact
@@ -66,8 +68,8 @@ class MemoryStore:
         return [r[0] for r in self.db.execute("SELECT DISTINCT user_id FROM memories ORDER BY user_id")]
 
     # ---- writes ------------------------------------------------------
-    def upsert(self, m: Memory) -> Memory:
-        now = _now()
+    def upsert(self, m: Memory, now: str | None = None) -> Memory:
+        now = now or _now()
         self.db.execute(
             """INSERT INTO memories
                (user_id,key,text,category,sensitive,always_on,keywords,expires_at,source,created_at,updated_at)
@@ -82,6 +84,13 @@ class MemoryStore:
         )
         self.db.commit()
         return self.get(m.user_id, m.key)  # type: ignore[return-value]
+
+    def mark_used(self, user_id: str, keys: list[str], now: str | None = None) -> None:
+        now = now or _now()
+        self.db.executemany(
+            "UPDATE memories SET last_used_at=?, use_count=use_count+1 WHERE user_id=? AND key=?",
+            [(now, user_id, k) for k in keys])
+        self.db.commit()
 
     def delete(self, user_id: str, key: str, source: str | None = None) -> bool:
         cur = self.db.execute("DELETE FROM memories WHERE user_id=? AND key=?", (user_id, key))
@@ -118,4 +127,5 @@ class MemoryStore:
             always_on=bool(r["always_on"]), keywords=json.loads(r["keywords"]),
             expires_at=r["expires_at"], source=r["source"],
             created_at=r["created_at"], updated_at=r["updated_at"],
+            last_used_at=r["last_used_at"], use_count=r["use_count"],
         )

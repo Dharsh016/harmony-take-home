@@ -1,28 +1,53 @@
-"""Pick which memories go into a new conversation. No LLM, no network: ~1 ms.
+"""Pick which memories go into a new conversation. No LLM, no network: well under 1 ms.
 
 - always_on memories (how to answer: style, units, language, diet) are always included.
-- Everything else is included only if the user's message is about that topic
-  (keyword overlap). This is the "not creepy" rule: no bringing things up out of nowhere.
-- Sensitive memories need a match too, and are never always_on.
-- Expired memories are skipped (and can be purged by a nightly job).
+- Everything else is included only if the user's message is about that topic:
+  shared words (strong signal) + shared concepts (meaning, see concepts.py).
+  This is the "not creepy" rule: no bringing things up out of nowhere.
+- Sensitive memories need a direct word match and are never always_on.
+- Memories fade: the score is weighted by recency (half-life 90 days since last used
+  or updated), so stale facts lose to fresh ones. `MemoryService.prune()` deletes
+  memories unused for a long time.
+- Expired memories are skipped.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
+from .concepts import concepts
 from .schema import Memory
 from .text import tokens
 
 MAX_CONTEXTUAL = 5
+WORD_WEIGHT = 1.0
+CONCEPT_WEIGHT = 0.6
+MIN_SCORE = 0.6  # at least one shared concept or one shared word
+HALF_LIFE_DAYS = 90
 
 
 def is_expired(m: Memory, today: date) -> bool:
     return bool(m.expires_at) and date.fromisoformat(m.expires_at[:10]) <= today
 
 
-def score(m: Memory, msg_tokens: set[str]) -> int:
-    have = tokens(" ".join(m.keywords)) | tokens(m.text)
-    return len(have & msg_tokens)
+def last_active(m: Memory) -> date | None:
+    stamp = m.last_used_at or m.updated_at
+    return datetime.fromisoformat(stamp).date() if stamp else None
+
+
+def freshness(m: Memory, today: date) -> float:
+    d = last_active(m)
+    if not d:
+        return 1.0
+    return 0.5 ** (max((today - d).days, 0) / HALF_LIFE_DAYS)
+
+
+def score(m: Memory, msg_tokens: set[str], msg_concepts: set[str]) -> float:
+    have = tokens(" ".join(m.keywords)) | tokens(m.text) | tokens(m.key.replace("_", " "))
+    word = len(have & msg_tokens)
+    if m.sensitive and word == 0:
+        return 0.0  # sensitive facts need a direct topic hit, never a loose concept match
+    concept = len(concepts(have) & msg_concepts)
+    return WORD_WEIGHT * word + CONCEPT_WEIGHT * concept
 
 
 def select(memories: list[Memory], message: str, today: date) -> tuple[list[Memory], list[Memory]]:
@@ -30,8 +55,15 @@ def select(memories: list[Memory], message: str, today: date) -> tuple[list[Memo
     live = [m for m in memories if not is_expired(m, today)]
     core = [m for m in live if m.always_on and not m.sensitive]
     msg_t = tokens(message)
-    scored = [(score(m, msg_t), m) for m in live if m not in core]
-    relevant = [m for s, m in sorted(scored, key=lambda x: -x[0]) if s > 0][:MAX_CONTEXTUAL]
+    msg_c = concepts(msg_t)
+    scored = []
+    for m in live:
+        if m in core:
+            continue
+        s = score(m, msg_t, msg_c)
+        if s >= MIN_SCORE:
+            scored.append((s * (0.5 + 0.5 * freshness(m, today)), m))
+    relevant = [m for _, m in sorted(scored, key=lambda x: -x[0])][:MAX_CONTEXTUAL]
     return core, relevant
 
 

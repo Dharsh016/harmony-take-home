@@ -45,6 +45,8 @@ class Memory:
     id: int | None = None
     created_at: str | None = None
     updated_at: str | None = None
+    last_used_at: str | None = None  # last time it was put into a chat (for fading)
+    use_count: int = 0
 
 
 @dataclass
