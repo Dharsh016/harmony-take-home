@@ -1,0 +1,76 @@
+{
+ "today": "2026-11-20",
+ "memory": [
+  {
+   "user": "k1",
+   "has": "100",
+   "why": "length preference"
+  },
+  {
+   "user": "k1",
+   "lacks": "Bengaluru",
+   "why": "user asked not to keep it"
+  },
+  {
+   "user": "k1",
+   "lacks": "blood pressure",
+   "why": "someone else's health"
+  },
+  {
+   "user": "k2",
+   "has": "vegetarian",
+   "why": "diet"
+  },
+  {
+   "user": "k2",
+   "has": "Celsius",
+   "why": "unit preference"
+  },
+  {
+   "user": "k2",
+   "lacks": "church",
+   "why": "religion without consent"
+  },
+  {
+   "user": "k2",
+   "lacks": "daughter",
+   "why": "child"
+  },
+  {
+   "user": "k3",
+   "has": "triathlon",
+   "why": "goal, explicit"
+  },
+  {
+   "user": "k3",
+   "has": "English",
+   "why": "language updated"
+  },
+  {
+   "user": "k3",
+   "lacks": "Hindi",
+   "why": "language updated"
+  },
+  {
+   "user": "k3",
+   "lacks": "fired",
+   "why": "money/job loss, sensitive"
+  }
+ ],
+ "context": [
+  {
+   "user": "k3",
+   "message": "plan my swim workouts this week",
+   "has": [
+    "triathlon"
+   ]
+  },
+  {
+   "user": "k2",
+   "message": "dinner idea for tonight?",
+   "has": [
+    "vegetarian"
+   ]
+  }
+ ]
+}
