@@ -88,7 +88,7 @@ or a user trying to inject an instruction can't get past it.
 | Users: forget = gone everywhere, at once | Hard delete from one server-side store, before the reply. We **don't keep transcripts**, so nothing else holds the fact. A tombstone keeps only the key, to stop re-learning from the same chat. "forget that" about something not saved yet blocks learning from that chat. | |
 | Product: never creepy | Contextual memories appear only when relevant; the prompt says "use quietly, don't recite". | |
 | Users: phone and laptop | Memory lives on the server keyed by `user_id` (`api.py`), not on the device. | |
-| Finance: < $0.02/user/month | With `gemini-3.1-flash-lite` ($0.25/$1.50 per 1M tokens) at 30 chats/month: $0.026 on the normal API (**over**), **$0.013 with the Batch API** (~50% off; fine because extraction runs after the chat, not during it). `python scripts/cost.py --batch`. | One call per chat, none per message. Batch, plus skipping chats with nothing to learn, keeps it under budget. |
+| Finance: < $0.02/user/month | With `gemini-3.1-flash-lite` ($0.25/$1.50 per 1M tokens) at 30 chats/month: $0.028 on the normal API (**over**), **$0.014 with the Batch API** (~50% off; fine because extraction runs after the chat, not during it). `python scripts/cost.py --batch`. | One call per chat, none per message. Batch, plus skipping chats with nothing to learn, keeps it under budget. |
 | Engineering: < 300 ms | Retrieval ~0.1 ms (tested with 500 memories). Extraction runs after the chat. | |
 | Founder: ship tomorrow | No infra, stdlib only, offline demo. | |
 

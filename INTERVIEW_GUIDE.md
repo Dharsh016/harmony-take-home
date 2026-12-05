@@ -32,7 +32,7 @@ Different people asked for different things. Some clash. I had to choose.
 | Users | "Forget" means gone everywhere, now | Deleted from the one database **before** the reply. Raw chats are never saved. | Nothing else holds a copy. |
 | Product | Never creepy | Memories show up only when the topic matches. The assistant is told not to recite them. | No "out of nowhere" moments. |
 | Users | Works on phone and laptop | Memory lives on the server, by user id, not on the device. | Same memories on every device. |
-| Finance | Under $0.02 per user per month | One cheap AI call per **finished chat**, not per message. Batch API brings it to ~$0.013. | `scripts/cost.py` shows the maths. |
+| Finance | Under $0.02 per user per month | One cheap AI call per **finished chat**, not per message. Batch API brings it to ~$0.014. | `scripts/cost.py` shows the maths. |
 | Engineering | Add under 300 ms | Picking memories uses no AI. It is a database read plus simple scoring: about 1 ms. Learning happens after the chat. | Well under the limit. |
 | Founder | Ship tomorrow | Plain Python, SQLite, no extra installs. Works offline with no API key. | Fast to run anywhere. |
 
@@ -163,7 +163,7 @@ the safety rules still hold.
 - The topic matching is a hand-made word map, not embeddings. It misses some paraphrases.
 - "forget that" with no object means the last memory shown in this chat. It's simple but can be blunt.
 - There's no login or encryption. A real product would add both.
-- On cost, the newer Gemini model is $0.026 per user per month on the normal API, which is over budget. Batch brings it to $0.013.
+- On cost, the newer Gemini model is $0.028 per user per month on the normal API, which is over budget. Batch brings it to $0.014.
 
 **What I'd do next**
 1. Use embeddings for better matching.
