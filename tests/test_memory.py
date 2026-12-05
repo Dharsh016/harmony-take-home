@@ -10,6 +10,7 @@ from memory.extractors.llm import LLMExtractor
 from memory.extractors.rules import RuleExtractor
 from memory.schema import Conversation, ExtractionResult, Memory, MemoryOp
 from memory import policy
+from memory.retrieval import select
 from memory.service import MemoryService
 from memory.store import MemoryStore
 
@@ -267,3 +268,17 @@ def test_code_flags_sensitive_text_the_model_missed():
     assert not d["volunteer"].allowed and not d["pay"].allowed
     assert d["novel"].allowed and not d["novel"].op.sensitive  # fiction
     assert d["diab"].allowed and d["diab"].op.sensitive  # consented, but flagged
+
+
+def test_food_questions_include_sensitive_diet_and_allergy_facts():
+    def mem(key, text):
+        return Memory(user_id="u", key=key, text=text, category="health", sensitive=True)
+    stored = [mem("allergies", "Shellfish allergy"), mem("diet", "Low-salt diet"),
+              mem("health_back", "Has a bad back")]
+    for message in ["what should I cook for dinner tonight?", "any quick lunch ideas?",
+                    "recommend a restaurant", "give me a dessert recipe", "what can I eat?"]:
+        _, relevant = select(stored, message, date(2026, 11, 25))
+        assert {m.key for m in relevant} == {"allergies", "diet"}, message
+    for message in ["help me write a cover letter", "how do I write a widget test?",
+                    "plan my marathon training"]:
+        assert select(stored, message, date(2026, 11, 25)) == ([], []), message

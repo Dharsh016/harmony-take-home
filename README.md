@@ -17,7 +17,7 @@ python cli.py --db demo.db delete u1 3       # delete by id
 python cli.py --db demo.db chat u1           # type messages; see memory context and forgets live
 python cli.py --db demo.db prune --days 180  # let unused memories fade
 python api.py --db demo.db                   # web page at http://127.0.0.1:8000 + JSON API (phone or laptop)
-python -m pytest -q                          # 51 tests
+python -m pytest -q                          # 52 tests
 python scripts/eval.py                       # score on held-out chats (add --llm for the LLM extractor)
 python scripts/cost.py                       # Finance check
 ```
@@ -180,7 +180,7 @@ free-tier quota partway, so some chats used the rules. The 3 misses and what I f
 ```
 memory/        schema, store (SQLite), policy, retrieval, concepts, forget, service, extractors/{llm,rules}
 cli.py api.py  demo interfaces; web/index.html is the memory page
-tests/         51 tests incl. golden replay of the dataset and both eval sets
+tests/         52 tests incl. golden replay of the dataset and both eval sets
 scripts/       cost.py, eval.py
 data/          conversations.jsonl (given), heldout.jsonl, unseen.jsonl (+ expected results)
 sessions/      coding-agent sessions (complete, unedited)

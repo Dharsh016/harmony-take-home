@@ -4,7 +4,8 @@
 - Everything else is included only if the user's message is about that topic:
   shared words (strong signal) + shared concepts (meaning, see concepts.py).
   This is the "not creepy" rule: no bringing things up out of nowhere.
-- Sensitive memories need a direct word match and are never always_on.
+- Sensitive memories need a direct word match and are never always_on. One exception:
+  diet and allergy facts are also included for any food or cooking message (safety).
 - Memories fade: the score is weighted by recency (half-life 90 days since last used
   or updated), so stale facts lose to fresh ones. `MemoryService.prune()` deletes
   memories unused for a long time.
@@ -18,6 +19,7 @@ from .concepts import concepts
 from .schema import Memory
 from .text import stem, tokens
 
+FOOD_KEYS = {"diet", "allergies"}  # missing one of these in food advice can do harm
 MAX_CONTEXTUAL = 5
 WORD_WEIGHT = 1.0
 CONCEPT_WEIGHT = 0.6
@@ -47,6 +49,8 @@ def freshness(m: Memory, today: date) -> float:
 def score(m: Memory, msg_tokens: set[str], msg_concepts: set[str]) -> float:
     have = tokens(" ".join(m.keywords)) | tokens(m.text) | tokens(m.key.replace("_", " "))
     word = len((have & msg_tokens) - GENERIC)
+    if m.key in FOOD_KEYS and "food" in msg_concepts:
+        word = max(word, 1)  # counts as a direct hit, whatever food words were used
     if m.sensitive and word == 0:
         return 0.0  # sensitive facts need a direct topic hit, never a loose concept match
     concept = len(concepts(have - GENERIC) & msg_concepts)

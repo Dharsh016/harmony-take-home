@@ -127,7 +127,7 @@ the safety rules still hold.
 | `eval.py` | Runs a set of chats and checks the expected results. Prints PASS/FAIL and a score. `--llm` uses Gemini. `-v` shows each chat. |
 | `cost.py` | Works out cost per user per month from real prompt sizes. `--batch` for the Batch API discount. |
 
-### `tests/` — 51 automatic tests (`python -m pytest -q`)
+### `tests/` — 52 automatic tests (`python -m pytest -q`)
 
 | File | What it checks |
 |---|---|
@@ -180,7 +180,7 @@ the safety rules still hold.
 cd "C:\Users\Dharsh\harmony-memory\harmony-memory"
 python --version                      # needs 3.11 or newer
 pip install pytest                    # only needed for the tests
-python -m pytest -q                   # expect: 51 passed
+python -m pytest -q                   # expect: 52 passed
 Remove-Item demo.db -ErrorAction SilentlyContinue
 python cli.py --db demo.db replay -q  # build the demo database (offline, 1 second)
 ```
@@ -263,7 +263,7 @@ run the offline version (Step 2). You can also show the earlier Gemini output in
 python -m pytest -q
 python scripts/eval.py --data data/unseen.jsonl --expected data/unseen_expected.json
 ```
-**Say:** "51 tests pass. On chats I never tuned on, the offline rules score 5 out of 13. Every
+**Say:** "52 tests pass. On chats I never tuned on, the offline rules score 5 out of 13. Every
 privacy check passes, but they don't learn new wording. That's why Gemini does the real
 learning."
 
