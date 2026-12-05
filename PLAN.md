@@ -60,6 +60,14 @@ end chat  ──► extractor (LLM or offline rules) ──► policy guardrails
 
 1. Store + schema (30m) 2. Policy (45m) 3. Rule extractor + golden replay (60m) 4. LLM extractor (45m) 5. Retrieval + forget (45m) 6. CLI/API (30m) 7. Tests, cost, README (45m).
 
-## 7. Out of scope (said plainly)
+## 7. Round 2 (added after the first build)
+
+1. Harden the LLM extractor: JSON repair, one retry, op validation, delete mapping, code-side opt-out/other-speaker checks, fallback to rules.
+2. Held-out chats: one set scored then tuned on, one set written up front and never tuned on.
+3. Meaning-based retrieval without a model: a concept map, plus ignoring generic verbs.
+4. Fading: track last use, rank by recency, `prune` deletes long-unused memories.
+5. A small web page to view, delete, forget and preview.
+
+## 8. Out of scope (said plainly)
 
 Embeddings/vector search, a real chat UI, auth, encryption at rest, multi-language forget detection beyond English/basic Spanish, memory consolidation over long time spans.

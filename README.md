@@ -15,8 +15,10 @@ python cli.py --db demo.db --today 2026-11-26 context u2 "what should I eat befo
 python cli.py --db demo.db forget u1 "where I live"
 python cli.py --db demo.db delete u1 3       # delete by id
 python cli.py --db demo.db chat u1           # type messages; see memory context and forgets live
-python api.py --db demo.db                   # JSON API: same memory from phone or laptop
-python -m pytest -q                          # 25 tests
+python cli.py --db demo.db prune --days 180  # let unused memories fade
+python api.py --db demo.db                   # web page at http://127.0.0.1:8000 + JSON API (phone or laptop)
+python -m pytest -q                          # 36 tests
+python scripts/eval.py                       # score on held-out chats (add --llm for the LLM extractor)
 python scripts/cost.py                       # Finance check
 ```
 
@@ -39,9 +41,19 @@ chat ends         ─► extractor (LLM or rules) ─► policy guardrails ─�
 | Brief requirement | Where |
 |---|---|
 | 1. Learn what to remember | `memory/extractors/llm.py` (one call per finished chat) and `rules.py` (offline). They only *propose* operations. |
-| 2. Use relevant memories | `memory/retrieval.py`: no LLM, ~0.1 ms. Preferences (units, language, style, diet) always; everything else only if the message is on that topic. |
-| 3. See and delete, "forget that" | `cli.py list/delete/forget`, `api.py` GET/DELETE, `memory/forget.py` + `service.on_user_message` (hard delete in the same call). |
+| 2. Use relevant memories | `memory/retrieval.py`: no LLM, ~0.1 ms. Preferences (units, language, style, diet) always; everything else only if the message is on that topic, by shared words **and shared meaning** (`memory/concepts.py`: "cook tonight" finds a food memory, "widget test" finds a Flutter app). |
+| 3. See and delete, "forget that" | Web page (`web/index.html`, served by `api.py`), `cli.py list/delete/forget`, `memory/forget.py` + `service.on_user_message` (hard delete in the same call). |
 | 4. Update on change | Each memory has a stable `key` (`home_city`, `distance_unit`, ...). A new value for the key overwrites the old one. |
+
+**Fading:** every time a memory is used it gets a timestamp. Retrieval ranks fresh memories
+above stale ones (half-life 90 days), and `prune` deletes memories unused for 180 days
+(profile facts like city get 3x longer; how-to-answer preferences never fade).
+
+**LLM extractor hardening** (`memory/extractors/llm.py`): strips code fences and prose, repairs
+trailing commas, retries once with a "fix your JSON" nudge, validates every op (keys,
+categories, booleans, dates), maps a delete that names an unknown key onto the closest stored
+memory, double-checks opt-out and "someone else is typing" in code, and falls back to the
+rule extractor if the model call fails. Tested with fake models in `tests/test_llm_extractor.py`.
 
 `memory/policy.py` is plain code that runs on every extractor's output, so a model mistake
 or a user trying to inject an instruction can't get past it.
@@ -69,28 +81,44 @@ All checked by `tests/test_memory.py` (golden replay):
 - **Forgotten**: job search (c25, deleted mid-chat), temple (c29, it was never stored because religion is sensitive, and the forget still succeeds).
 - **Deliberately not stored**: daughter Maya, son Adam, grandson Hiro (children); £40k loan and scholarship (money); sore knee (health, no consent); c16 (user said "don't save anything"); c15 (Emiko using Kenji's account); "always agree with me" (would make the assistant dishonest); Lucia's peanut allergy is **fiction**, stored as a novel detail, not as the user's health; "professional napper" (joke).
 
+## Scores on chats I didn't build against
+
+`python scripts/eval.py` checks what gets stored ("has" / "lacks") and what a new chat receives.
+
+| Set | What it is | Rule extractor |
+|---|---|---|
+| `data/heldout.jsonl` (16 chats) | Written after the build, scored **before** tuning: 10/23. I then widened the rules, so it is no longer truly unseen. | 23/23 |
+| `data/unseen.jsonl` (12 chats) | Written and committed **before** running anything on it; never tuned on. | **5/13** |
+
+The unseen score is the honest one. All 5 passes are privacy checks (no child, religion,
+money, someone else's health). All learning checks fail: the rules don't recognise new
+phrasings ("keep answers under 100 words", "we use Celsius", "talk to me in Hindi"). So the
+rules are **safe but forgetful**; learning on new data is the LLM extractor's job. Run
+`python scripts/eval.py --llm --data data/unseen.jsonl --expected data/unseen_expected.json`
+with a key to score it.
+
 ## Honest limits and trade-offs
 
-- **The rule extractor is a fallback**, written against common phrasings in this data. It will miss a lot on new conversations. The LLM extractor is the real one for unseen data. I couldn't run it live here (no API key in my environment); it is tested with a fake model, so the first real run may need prompt tweaks.
-- **Relevance is keyword overlap** on extractor-written keywords, not embeddings. Cheap and fast, but it misses paraphrases. Next step: small local embeddings (still well under 300 ms).
+- **The LLM extractor has not run against a real model** (no API key in my environment). It is tested with fake models, including broken replies, so the first real run may need prompt tweaks.
+- **Meaning matching is a hand-built concept map**, not embeddings. Fast and predictable, but it only knows the topics in `concepts.py`. An embedding model would cover more paraphrases.
 - **"forget that"** = the memory most recently shown in this chat, or (if nothing stored matches) everything new from this chat. Safe but blunt.
 - Extraction happens when a chat ends; facts from the current chat aren't used until the next one.
 - No auth, encryption at rest, or audit log. Backups/replicas in production would need deletes propagated to meet "gone everywhere".
 
 ## With more time
 
-1. Run the LLM extractor on the 30 chats + hand-written unseen cases, and score it against the golden expectations.
-2. Embedding-based retrieval with the keyword score as a fallback.
+1. Score the LLM extractor on both held-out sets and tune the prompt.
+2. Embedding-based retrieval, with the concept score as a fallback.
 3. A "memory updated" notice in the chat UI, so users always see what was saved (makes it feel less creepy).
 4. Skip extraction for chats with no memory signal (cheap classifier) to cut cost further.
 
 ## Layout
 
 ```
-memory/        schema, store (SQLite), policy, retrieval, forget, service, extractors/{llm,rules}
-cli.py api.py  demo interfaces
-tests/         25 tests incl. golden replay of the dataset
-scripts/cost.py
-data/conversations.jsonl
+memory/        schema, store (SQLite), policy, retrieval, concepts, forget, service, extractors/{llm,rules}
+cli.py api.py  demo interfaces; web/index.html is the memory page
+tests/         36 tests incl. golden replay of the dataset and both eval sets
+scripts/       cost.py, eval.py
+data/          conversations.jsonl (given), heldout.jsonl, unseen.jsonl (+ expected results)
 sessions/      coding-agent sessions (complete, unedited)
 ```
