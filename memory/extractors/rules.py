@@ -112,7 +112,7 @@ class RuleExtractor:
             m = re.search(r"(?i:\bi live in )([A-Z][a-zA-Z]+)", msg)
             if m:
                 add("home_city", f"Lives in {m.group(1)}", "profile",
-                    keywords=["near", "local", "nearby", "city", "recommend", "weather", m.group(1).lower()])
+                    keywords=["live", "home", "near", "local", "nearby", "city", "recommend", "weather", m.group(1).lower()])
             if re.search(r"\bi'?m retired\b|\bi am retired\b", low):
                 add("retired", "Is retired", "profile", keywords=["work", "retirement", "money", "plan", "time"])
 
