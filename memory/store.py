@@ -1,0 +1,121 @@
+"""SQLite-backed memory store.
+
+One server-side store keyed by user_id, so phone and laptop see the same memories.
+Deletes are hard deletes. We never store raw transcripts, so a deleted fact is gone
+everywhere as soon as the call returns.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+
+from .schema import Memory
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    text TEXT NOT NULL,
+    category TEXT NOT NULL,
+    sensitive INTEGER NOT NULL DEFAULT 0,
+    always_on INTEGER NOT NULL DEFAULT 0,
+    keywords TEXT NOT NULL DEFAULT '[]',
+    expires_at TEXT,
+    source TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(user_id, key)
+);
+-- Tombstones hold only the key (never the content) so a forgotten fact
+-- is not re-learned from the same conversation's extraction.
+CREATE TABLE IF NOT EXISTS tombstones (
+    user_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    source TEXT,
+    PRIMARY KEY (user_id, key, source)
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class MemoryStore:
+    def __init__(self, path: str = ":memory:"):
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+
+    # ---- reads -------------------------------------------------------
+    def list(self, user_id: str) -> list[Memory]:
+        rows = self.db.execute(
+            "SELECT * FROM memories WHERE user_id=? ORDER BY id", (user_id,)
+        ).fetchall()
+        return [self._row(r) for r in rows]
+
+    def get(self, user_id: str, key: str) -> Memory | None:
+        r = self.db.execute(
+            "SELECT * FROM memories WHERE user_id=? AND key=?", (user_id, key)
+        ).fetchone()
+        return self._row(r) if r else None
+
+    def users(self) -> list[str]:
+        return [r[0] for r in self.db.execute("SELECT DISTINCT user_id FROM memories ORDER BY user_id")]
+
+    # ---- writes ------------------------------------------------------
+    def upsert(self, m: Memory) -> Memory:
+        now = _now()
+        self.db.execute(
+            """INSERT INTO memories
+               (user_id,key,text,category,sensitive,always_on,keywords,expires_at,source,created_at,updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(user_id,key) DO UPDATE SET
+                 text=excluded.text, category=excluded.category, sensitive=excluded.sensitive,
+                 always_on=excluded.always_on, keywords=excluded.keywords,
+                 expires_at=excluded.expires_at, source=excluded.source,
+                 updated_at=excluded.updated_at""",
+            (m.user_id, m.key, m.text, m.category, int(m.sensitive), int(m.always_on),
+             json.dumps(m.keywords), m.expires_at, m.source, now, now),
+        )
+        self.db.commit()
+        return self.get(m.user_id, m.key)  # type: ignore[return-value]
+
+    def delete(self, user_id: str, key: str, source: str | None = None) -> bool:
+        cur = self.db.execute("DELETE FROM memories WHERE user_id=? AND key=?", (user_id, key))
+        if source:
+            self.db.execute(
+                "INSERT OR IGNORE INTO tombstones(user_id,key,source) VALUES (?,?,?)",
+                (user_id, key, source),
+            )
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def delete_by_id(self, user_id: str, memory_id: int) -> bool:
+        cur = self.db.execute("DELETE FROM memories WHERE user_id=? AND id=?", (user_id, memory_id))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def delete_all(self, user_id: str) -> int:
+        cur = self.db.execute("DELETE FROM memories WHERE user_id=?", (user_id,))
+        self.db.execute("DELETE FROM tombstones WHERE user_id=?", (user_id,))
+        self.db.commit()
+        return cur.rowcount
+
+    def is_tombstoned(self, user_id: str, key: str, source: str | None) -> bool:
+        return self.db.execute(
+            "SELECT 1 FROM tombstones WHERE user_id=? AND key=? AND source=?",
+            (user_id, key, source),
+        ).fetchone() is not None
+
+    @staticmethod
+    def _row(r: sqlite3.Row) -> Memory:
+        return Memory(
+            id=r["id"], user_id=r["user_id"], key=r["key"], text=r["text"],
+            category=r["category"], sensitive=bool(r["sensitive"]),
+            always_on=bool(r["always_on"]), keywords=json.loads(r["keywords"]),
+            expires_at=r["expires_at"], source=r["source"],
+            created_at=r["created_at"], updated_at=r["updated_at"],
+        )
