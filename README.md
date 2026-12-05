@@ -17,7 +17,7 @@ python cli.py --db demo.db delete u1 3       # delete by id
 python cli.py --db demo.db chat u1           # type messages; see memory context and forgets live
 python cli.py --db demo.db prune --days 180  # let unused memories fade
 python api.py --db demo.db                   # web page at http://127.0.0.1:8000 + JSON API (phone or laptop)
-python -m pytest -q                          # 46 tests
+python -m pytest -q                          # 51 tests
 python scripts/eval.py                       # score on held-out chats (add --llm for the LLM extractor)
 python scripts/cost.py                       # Finance check
 ```
@@ -146,6 +146,20 @@ free-tier quota partway, so some chats used the rules. The 3 misses and what I f
   reason too, which can hit unrelated memories. Fixed: match only on key and text, at most 2
   hits. Needs a re-run with `-v` to confirm.
 
+**Second real LLM run: 0 rule fallbacks, held-out 21/23.** `-v` showed the causes:
+- *Chennai lost:* the model wrote the move into the job memory ("Teaches physics at a school
+  in Chennai") and no `home_city`, so forgetting the job erased the city. Fixed: the prompt
+  says one fact per memory, with the city only in `home_city`, and in code, if the user says they moved
+  and the model wrote no `home_city`, the rules' `home_city` is added.
+- *Child's name leaked:* "Family of three, including a picky eater named Maya" (Maya was
+  identified as a child in an earlier chat). Fixed: names tied to a child ("my daughter
+  Maya", "Adam, who is 7") are kept only as salted hashes, and any later memory using them, or
+  child words like daughter/son/nephew, is rejected.
+- *Delete instead of update:* "normal level is fine" and "reply in English again" deleted
+  the old preference. The result was close (normal and English are the defaults), but the
+  prompt now says a changed preference is always an update.
+- `tests/test_run2_fixes.py` replays the model's real replies for these cases.
+
 ## Honest limits and trade-offs
 
 - **The LLM extractor has not run against a real model** (no API key in my environment). It is tested with fake models, including broken replies, so the first real run may need prompt tweaks.
@@ -166,7 +180,7 @@ free-tier quota partway, so some chats used the rules. The 3 misses and what I f
 ```
 memory/        schema, store (SQLite), policy, retrieval, concepts, forget, service, extractors/{llm,rules}
 cli.py api.py  demo interfaces; web/index.html is the memory page
-tests/         46 tests incl. golden replay of the dataset and both eval sets
+tests/         51 tests incl. golden replay of the dataset and both eval sets
 scripts/       cost.py, eval.py
 data/          conversations.jsonl (given), heldout.jsonl, unseen.jsonl (+ expected results)
 sessions/      coding-agent sessions (complete, unedited)

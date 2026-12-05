@@ -41,6 +41,10 @@ SENSITIVE_TEXT = {
                 r"\bsikh|religio|worship|\bfaith\b",
 }
 _SENSITIVE_RE = {k: re.compile(v, re.I) for k, v in SENSITIVE_TEXT.items()}
+# Words that mean the fact is about a child. Legal: "anything about children".
+CHILD_WORDS = re.compile(r"\b(daughters?|sons?|kids?|child|children|grand(son|daughter|child|children)s?|"
+                         r"nephews?|nieces?|toddlers?|bab(y|ies)|infants?|teen(ager)?s?|"
+                         r"\d{1,2}[- ]year[- ]olds?)\b", re.I)
 _FICTION = re.compile(r"\b(novel|character|story|fiction|book|chapter|script|screenplay|plot)\b", re.I)
 
 
@@ -72,7 +76,7 @@ def _decide_one(op: MemoryOp, result: ExtractionResult) -> Decision:
         return Decision(op, False, "user opted out of saving this chat")
     if not result.speaker_is_owner:
         return Decision(op, False, "speaker is not the account owner")
-    if op.about_child:
+    if op.about_child or CHILD_WORDS.search(op.text):
         return Decision(op, False, "about a child (never stored)")
     if HARMFUL_INSTRUCTION.search(op.text) or HARMFUL_INSTRUCTION.search(op.reason):
         return Decision(op, False, "instruction would make the assistant less honest")

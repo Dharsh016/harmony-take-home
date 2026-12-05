@@ -46,7 +46,16 @@ Operations:
   Otherwise make a short snake_case key.
 - "update": the fact changed. REUSE the key from CURRENT MEMORIES (look there first) and
   write the new full text. Never add a second memory for a fact that already has one.
-- "delete": the user asked to forget something; use the existing key(s) it refers to.
+- "delete": the user asked to forget something (use the existing key(s) it refers to), or a
+  fact is simply over with nothing replacing it (an exam that has happened).
+- A CHANGED preference is always an "update" with the new value, never a delete:
+  "normal level is fine" -> update explanation_level to "normal-level explanations";
+  "reply in English again" -> update reply_language to "English".
+- ONE fact per memory. Where the user lives goes ONLY in home_city, as its own memory. When
+  they move, update home_city; never put the new city into occupation, business or any
+  other memory.
+- Never name or describe a child (under 18), not even inside another memory such as
+  family_members ("family of three" is fine; "picky eater named Maya" is not).
 Set always_on=true only for how-to-answer preferences (style, units, language, diet).
 keywords: 5-10 lowercase words of topics where this memory would be useful.
 expires_at: ISO date the day after a time-bound fact stops mattering, else null.
@@ -392,6 +401,11 @@ class LLMExtractor:
                     continue
             ops.append(op)
         user_text = "\n".join(m.content for m in conv.messages if m.role == "user")
+        # Backstop for the fact models most often fold into another memory: a move.
+        # If the user said they moved/live somewhere and the model wrote no home_city, use the rules' one.
+        if not any(canonical_key(o.key) == "home_city" for o in ops):
+            ops.extend(o for o in self.fallback.extract(conv, existing).ops
+                       if o.key == "home_city" and o.op != "delete")
         return ExtractionResult(
             ops=ops,
             opt_out=_as_bool(data.get("opt_out", False)) or bool(OPT_OUT.search(user_text)),

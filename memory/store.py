@@ -6,7 +6,9 @@ everywhere as soon as the call returns.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -29,6 +31,13 @@ CREATE TABLE IF NOT EXISTS memories (
     last_used_at TEXT,
     use_count INTEGER NOT NULL DEFAULT 0,
     UNIQUE(user_id, key)
+);
+-- Names known to belong to a user's children, stored only as salted hashes, so a later
+-- memory that mentions them ("picky eater named Maya") is blocked without keeping the name.
+CREATE TABLE IF NOT EXISTS blocked_names (
+    user_id TEXT NOT NULL,
+    name_hash TEXT NOT NULL,
+    PRIMARY KEY (user_id, name_hash)
 );
 -- Tombstones hold only the key (never the content) so a forgotten fact
 -- is not re-learned from the same conversation's extraction.
@@ -98,6 +107,23 @@ class MemoryStore:
             self.db.execute("UPDATE memories SET key=? WHERE user_id=? AND key=?", (new, user_id, old))
         self.db.commit()
 
+    @staticmethod
+    def _name_hash(user_id: str, name: str) -> str:
+        return hashlib.sha256(f"{user_id}:{name.lower()}".encode()).hexdigest()
+
+    def block_names(self, user_id: str, names: set[str]) -> None:
+        self.db.executemany("INSERT OR IGNORE INTO blocked_names(user_id,name_hash) VALUES (?,?)",
+                            [(user_id, self._name_hash(user_id, n)) for n in names])
+        self.db.commit()
+
+    def mentions_blocked_name(self, user_id: str, text: str) -> bool:
+        words = set(re.findall(r"\b[A-Z][a-z]{1,}\b", text))
+        if not words:
+            return False
+        hashes = [self._name_hash(user_id, w) for w in words]
+        q = f"SELECT 1 FROM blocked_names WHERE user_id=? AND name_hash IN ({','.join('?' * len(hashes))})"
+        return self.db.execute(q, (user_id, *hashes)).fetchone() is not None
+
     def mark_used(self, user_id: str, keys: list[str], now: str | None = None) -> None:
         now = now or _now()
         self.db.executemany(
@@ -123,6 +149,7 @@ class MemoryStore:
     def delete_all(self, user_id: str) -> int:
         cur = self.db.execute("DELETE FROM memories WHERE user_id=?", (user_id,))
         self.db.execute("DELETE FROM tombstones WHERE user_id=?", (user_id,))
+        self.db.execute("DELETE FROM blocked_names WHERE user_id=?", (user_id,))
         self.db.commit()
         return cur.rowcount
 

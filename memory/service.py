@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
@@ -14,6 +15,30 @@ from .forget import THAT, match, parse_forget
 from .extractors.rules import OPT_OUT
 from .schema import Conversation, Memory
 from .store import MemoryStore
+
+
+_CHILD_NAME_PATTERNS = [
+    # "my daughter Maya", "our 7 year old son Adam", "my grandson, Hiro"
+    re.compile(r"\b(?i:my|our)\s+(?:\d{1,2}[- ]year[- ]old\s+)?(?i:daughter|son|kid|child|grandson|granddaughter|"
+               r"grandchild|nephew|niece|boy|girl)\b,?\s+([A-Z][a-z]+)"),
+    # "Maya is 8", "Adam, who is 7", "Kabir (10)"
+    re.compile(r"\b([A-Z][a-z]+),?\s+(?:is|who is|who's|turns|is turning)\s+(\d{1,2})\b(?!\s*(?:am|pm|%|k|miles|km))"),
+    re.compile(r"\b([A-Z][a-z]+)\s+\((\d{1,2})\)"),
+]
+_NOT_NAMES = {"I", "My", "Our", "The", "This", "He", "She", "It", "We", "They", "Hi", "Hey"}
+
+
+def child_names(conv: Conversation) -> set[str]:
+    out: set[str] = set()
+    for m in conv.messages:
+        if m.role != "user":
+            continue
+        for rx in _CHILD_NAME_PATTERNS:
+            for g in rx.finditer(m.content):
+                age = int(g.group(2)) if rx.groups > 1 else 0
+                if age < 18 and g.group(1) not in _NOT_NAMES:
+                    out.add(g.group(1))
+    return out
 
 
 @dataclass
@@ -103,6 +128,16 @@ class MemoryService:
         result = self.extractor.extract(conv, existing)
         for op in result.ops:
             keys.canonicalise(op, existing)  # one fact = one slot, whoever extracted it
+        # Children: remember (hashed) names the chat ties to a child, and block any memory using them.
+        names = child_names(conv)
+        for op in result.ops:
+            if op.about_child or policy.CHILD_WORDS.search(op.text):
+                names |= {w for w in re.findall(r"\b[A-Z][a-z]+\b", op.text) if not policy.CHILD_WORDS.search(w)}
+        if names:
+            self.store.block_names(conv.user_id, names)
+        for op in result.ops:
+            if op.op != "delete" and self.store.mentions_blocked_name(conv.user_id, op.text):
+                op.about_child = True
         if session and (session.opt_out or session.forgot_unsaved):
             # Conservative: drop this chat's new facts rather than risk keeping the forgotten one.
             result.ops = [o for o in result.ops if o.op == "delete"] if session.forgot_unsaved else result.ops
