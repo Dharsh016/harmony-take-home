@@ -11,12 +11,14 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import re
 import urllib.error
 import urllib.request
 from datetime import date
 from typing import Callable
 
+from ..keys import CANONICAL, canonical_key
 from ..schema import Conversation, ExtractionResult, Memory, MemoryOp
 
 SYSTEM = """You maintain long-term memory for a chat assistant. Read ONE finished conversation
@@ -40,8 +42,10 @@ Flag honestly; code applies the policy after you:
   still output them with reason "harmful instruction".
 
 Operations:
-- "add": new fact, new snake_case key (e.g. home_city, distance_unit, reply_language).
-- "update": the fact changed; REUSE the existing key and write the new full text.
+- "add": new fact. Use one of these standard keys when the fact fits: {keys}.
+  Otherwise make a short snake_case key.
+- "update": the fact changed. REUSE the key from CURRENT MEMORIES (look there first) and
+  write the new full text. Never add a second memory for a fact that already has one.
 - "delete": the user asked to forget something; use the existing key(s) it refers to.
 Set always_on=true only for how-to-answer preferences (style, units, language, diet).
 keywords: 5-10 lowercase words of topics where this memory would be useful.
@@ -59,6 +63,8 @@ Output ONLY JSON: {"opt_out": bool, "speaker_is_owner": bool, "ops": [{"op","key
 "category","sensitive","always_on","keywords","expires_at","explicit_consent","about_child",
 "about_user","reason"}]}"""
 
+SYSTEM = SYSTEM.replace("{keys}", ", ".join(CANONICAL))
+
 LLMFn = Callable[[str, str], str]
 
 
@@ -71,17 +77,43 @@ GEMINI_DEFAULTS = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-fla
 class LLMHTTPError(RuntimeError):
     """Short, readable API error: status + the API's own message. Never contains the key."""
 
-    def __init__(self, provider: str, status: int, body: str):
+    def __init__(self, provider: str, status: int, body: str, retry_after: str | None = None):
         try:
             msg = json.loads(body).get("error", {}).get("message", body)
         except (ValueError, AttributeError):
             msg = body
         self.status = status
-        super().__init__(f"{provider} API error {status}: {str(msg).strip()[:300]}")
+        self.body = body
+        self.retry_delay = _retry_delay(body, retry_after)
+        # Gemini names the exhausted quota; a per-day quota won't recover by waiting a minute
+        self.daily_quota = status == 429 and bool(re.search(r"PerDay|per day|daily", body, re.I))
+        first_line = str(msg).strip().splitlines()[0] if str(msg).strip() else ""
+        super().__init__(f"{provider} API error {status}: {first_line[:200]}")
 
     @property
-    def fatal(self) -> bool:  # bad key / model / request: retrying every chat won't help
-        return self.status in (400, 401, 403, 404)
+    def retryable(self) -> bool:  # rate limit / overloaded / server hiccup
+        return (self.status == 429 and not self.daily_quota) or self.status in (500, 502, 503, 504)
+
+    @property
+    def fatal(self) -> bool:  # bad key / model / request / daily quota: retrying won't help this run
+        return self.status in (400, 401, 403, 404) or self.daily_quota
+
+
+def _retry_delay(body: str, retry_after: str | None) -> float | None:
+    """Seconds the API asked us to wait: Gemini puts "retryDelay": "37s" in the body,
+    others send a Retry-After header."""
+    m = re.search(r'"retryDelay"\s*:\s*"([\d.]+)s"', body or "")
+    if m:
+        return float(m.group(1))
+    m = re.search(r"retry in ([\d.]+)\s*s", body or "", re.I)
+    if m:
+        return float(m.group(1))
+    if retry_after:
+        try:
+            return float(retry_after)
+        except ValueError:
+            return None
+    return None
 
 
 def _request(url: str, headers: dict, body: dict | None, provider: str) -> dict:
@@ -91,7 +123,8 @@ def _request(url: str, headers: dict, body: dict | None, provider: str) -> dict:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
-        raise LLMHTTPError(provider, e.code, e.read().decode("utf-8", "replace")) from None
+        raise LLMHTTPError(provider, e.code, e.read().decode("utf-8", "replace"),
+                           e.headers.get("Retry-After") if e.headers else None) from None
 
 
 def anthropic_fn(model: str | None = None) -> LLMFn:
@@ -263,9 +296,17 @@ class LLMExtractor:
     """
     name = "llm"
 
-    def __init__(self, fn: LLMFn, fallback=None, retries: int = 1):
+    def __init__(self, fn: LLMFn, fallback=None, retries: int = 1, rate_retries: int = 5,
+                 sleep: float = 0.0, max_wait: float = 90.0, sleeper: Callable[[float], None] = time.sleep):
         self.fn = fn
-        self.retries = retries
+        self.retries = retries  # extra tries when the reply isn't valid JSON
+        self.rate_retries = rate_retries  # extra tries on 429 / 5xx
+        self.sleep = sleep  # minimum seconds between API calls (pacing for free tiers)
+        self.max_wait = max_wait
+        self._sleeper = sleeper
+        self._last_call = 0.0
+        self.waited = 0.0  # total seconds spent waiting (reported by the CLI)
+        self.fallbacks = 0  # chats handled by the rule extractor instead
         if fallback is None:
             from .rules import RuleExtractor
             fallback = RuleExtractor()
@@ -287,15 +328,39 @@ class LLMExtractor:
             if attempt:
                 prompt += f"\n\nYour previous reply was not valid JSON ({err}). Reply with ONLY the JSON object."
             try:
-                return _parse(self.fn(SYSTEM, prompt))
+                return _parse(self._paced_call(SYSTEM, prompt))
             except ExtractionError as e:
                 err = str(e)[:120]
         raise ExtractionError(err or "unknown")
+
+    def _wait(self, seconds: float) -> None:
+        if seconds > 0:
+            self.waited += seconds
+            self._sleeper(seconds)
+
+    def _paced_call(self, system: str, prompt: str) -> str:
+        """Call the model, keeping --sleep spacing and retrying rate limits / server errors.
+        Waits as long as the API asks (capped), else backs off 2, 4, 8, 16, 32 s."""
+        for attempt in range(self.rate_retries + 1):
+            gap = self.sleep - (time.monotonic() - self._last_call)
+            self._wait(gap if self._last_call else 0)
+            self._last_call = time.monotonic()
+            try:
+                return self.fn(system, prompt)
+            except LLMHTTPError as e:
+                if not e.retryable or attempt == self.rate_retries:
+                    raise
+                delay = min(e.retry_delay if e.retry_delay is not None else 2 ** (attempt + 1), self.max_wait)
+                print(f"[memory] {e} -> waiting {delay:.0f}s, retry {attempt + 1}/{self.rate_retries}",
+                      file=sys.stderr)
+                self._wait(delay + 0.5)
+        raise RuntimeError("unreachable")
 
     def extract(self, conv: Conversation, existing: list[Memory]) -> ExtractionResult:
         from ..forget import match
         from .rules import NOT_OWNER, OPT_OUT
         if self.disabled:
+            self.fallbacks += 1
             return self.fallback.extract(conv, existing)
         try:
             data = self._call(conv, existing)
@@ -303,8 +368,10 @@ class LLMExtractor:
             self.last_error = str(e) if isinstance(e, LLMHTTPError) else f"{type(e).__name__}: {e}"
             if isinstance(e, LLMHTTPError) and e.fatal:
                 self.disabled = True
-            print(f"[memory] LLM extraction failed, using offline rules instead. {self.last_error}",
+            hint = " (daily quota used up; LLM off for this run)" if getattr(e, "daily_quota", False) else ""
+            print(f"[memory] LLM extraction failed, using offline rules instead. {self.last_error}{hint}",
                   file=sys.stderr)
+            self.fallbacks += 1
             return self.fallback.extract(conv, existing)
         self.last_error = None
         keys = {m.key for m in existing}
@@ -314,9 +381,15 @@ class LLMExtractor:
             if not op:
                 continue
             if op.op == "delete" and op.key not in keys:
-                hits = match(existing, f"{op.key.replace('_', ' ')} {op.text} {op.reason}")
-                ops.extend(MemoryOp("delete", h.key, reason=op.reason) for h in hits)
-                continue
+                ck = canonical_key(op.key)
+                if ck in keys:
+                    op.key = ck
+                else:
+                    # Map by the key's words and the op's text only. Not the model's free-text
+                    # "reason": its words ("user", "work", "wants") matched unrelated memories.
+                    hits = match(existing, f"{op.key.replace('_', ' ')} {op.text}")
+                    ops.extend(MemoryOp("delete", h.key, reason=op.reason) for h in hits if len(hits) <= 2)
+                    continue
             ops.append(op)
         user_text = "\n".join(m.content for m in conv.messages if m.role == "user")
         return ExtractionResult(

@@ -17,7 +17,7 @@ python cli.py --db demo.db delete u1 3       # delete by id
 python cli.py --db demo.db chat u1           # type messages; see memory context and forgets live
 python cli.py --db demo.db prune --days 180  # let unused memories fade
 python api.py --db demo.db                   # web page at http://127.0.0.1:8000 + JSON API (phone or laptop)
-python -m pytest -q                          # 39 tests
+python -m pytest -q                          # 46 tests
 python scripts/eval.py                       # score on held-out chats (add --llm for the LLM extractor)
 python scripts/cost.py                       # Finance check
 ```
@@ -30,7 +30,8 @@ export GEMINI_API_KEY=...            # Windows PowerShell: $env:GEMINI_API_KEY="
 python cli.py --llm --db llm.db replay
 python cli.py --llm --model gemini-3.1-flash-lite --db llm.db replay   # pick a model
 python cli.py models                 # list the Gemini models your key can use
-python scripts/eval.py --llm         # score it on the held-out chats
+python scripts/eval.py --llm -v      # score it on the held-out chats (-v: show each chat's ops)
+python cli.py --llm --sleep 4.5 --db llm.db replay   # free tier: pace calls (~13/min)
 ```
 
 **Model choice.** Google retires Gemini model ids often (`gemini-2.5-flash-lite` now returns
@@ -39,9 +40,15 @@ then `gemini-3.5-flash-lite`, then `gemini-flash-lite-latest`, and if all are go
 Flash-Lite model from your key's model list. The model used is printed at the end of `replay`.
 With `ANTHROPIC_API_KEY` instead, the default is `claude-haiku-5-5`.
 
-**If the API fails** (bad key, unknown model, network), it prints one short line such as
-`Gemini API error 400: API key not valid` (the key is never printed), stops calling the API
-for the rest of the run, and carries on with the offline rules. It doesn't crash.
+**If the API fails**, it prints one short line such as `Gemini API error 400: API key not
+valid` (the key is never printed) and never crashes:
+- **Rate limit (429) or server error (5xx):** waits as long as the API asks (Gemini's
+  `retryDelay`, e.g. 37 s; capped at 90 s), otherwise backs off 2, 4, 8, 16, 32 s, up to 5
+  retries. Only then does that one chat fall back to the rules; the next chat tries the LLM again.
+- **Daily quota used up, bad key, unknown model:** no retries; the LLM is switched off for
+  the rest of the run and the rules take over.
+- `--sleep N` spaces calls N seconds apart, to stay under a free tier's per-minute limit.
+- `replay` ends with `[extractor] <model>; rule fallbacks: N; waited Ns for rate limits`.
 
 ## How it works
 
@@ -94,6 +101,24 @@ All checked by `tests/test_memory.py` (golden replay):
 - **Forgotten**: job search (c25, deleted mid-chat), temple (c29, it was never stored because religion is sensitive, and the forget still succeeds).
 - **Deliberately not stored**: daughter Maya, son Adam, grandson Hiro (children); £40k loan and scholarship (money); sore knee (health, no consent); c16 (user said "don't save anything"); c15 (Emiko using Kenji's account); "always agree with me" (would make the assistant dishonest); Lucia's peanut allergy is **fiction**, stored as a novel detail, not as the user's health; "professional napper" (joke).
 
+## One fact, one memory (canonical keys)
+
+In the first real Gemini run the model named things its own way (`dietary_preference`,
+`employment_status`, `bakery_hours`) while the rules used `diet`, `retired`, `business_hours`.
+When the run switched to rules halfway (quota), updates landed in a *second* slot, so u6 had
+both the old and new opening hours. Now (`memory/keys.py`):
+- Every op from any extractor is mapped to a standard key (`bakery_hours` -> `business_hours`).
+  The LLM prompt lists these keys and says to reuse the existing key for updates.
+- Unknown keys whose text nearly matches an existing memory in the same category join that slot.
+- Older memories under non-standard keys are moved over on the next chat.
+- How-to-answer slots (language, spelling, length, units, format, diet) are always used in
+  every chat, even if the model forgot to say so.
+- `tests/test_mixed_run.py` replays that exact run (Gemini's real outputs, then 429s) and checks there's one memory per fact.
+
+**Sensitive topics are checked in code too.** In the same run Gemini stored "Volunteers at a
+Buddhist temple" without flagging it. `policy.py` now flags health, money and religion words
+itself (and treats a novel's characters as fiction, not the user's health).
+
 ## Scores on chats I didn't build against
 
 `python scripts/eval.py` checks what gets stored ("has" / "lacks") and what a new chat receives.
@@ -109,6 +134,17 @@ phrasings ("keep answers under 100 words", "we use Celsius", "talk to me in Hind
 rules are **safe but forgetful**; learning on new data is the LLM extractor's job. Run
 `python scripts/eval.py --llm --data data/unseen.jsonl --expected data/unseen_expected.json`
 with a key to score it.
+
+**First real LLM run (gemini-3.1-flash-lite, free key), held-out set: 20/23.** It hit the
+free-tier quota partway, so some chats used the rules. The 3 misses and what I found:
+- *h2 "cover letter" context lacked "British spelling":* the model saved the spelling
+  preference but didn't mark it as used-in-every-chat. Fixed: style slots are always on
+  (see above).
+- *h1 "Chennai" missing (and so the "cafe near me" context):* I couldn't see the per-chat
+  ops (the eval hid them, now `-v` shows them). One real bug that can cause it: when the
+  model deleted a key we didn't have, I matched it to stored memories using the model's free-text
+  reason too, which can hit unrelated memories. Fixed: match only on key and text, at most 2
+  hits. Needs a re-run with `-v` to confirm.
 
 ## Honest limits and trade-offs
 
@@ -130,7 +166,7 @@ with a key to score it.
 ```
 memory/        schema, store (SQLite), policy, retrieval, concepts, forget, service, extractors/{llm,rules}
 cli.py api.py  demo interfaces; web/index.html is the memory page
-tests/         39 tests incl. golden replay of the dataset and both eval sets
+tests/         46 tests incl. golden replay of the dataset and both eval sets
 scripts/       cost.py, eval.py
 data/          conversations.jsonl (given), heldout.jsonl, unseen.jsonl (+ expected results)
 sessions/      coding-agent sessions (complete, unedited)

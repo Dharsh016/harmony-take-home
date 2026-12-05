@@ -129,3 +129,65 @@ def test_fatal_api_error_falls_back_once_and_hides_key(monkeypatch, capsys):
     assert len(calls) == 1 and ex.disabled  # stops calling a broken API
     err = capsys.readouterr().err
     assert "Gemini API error 401: API key not valid" in err and "secret" not in err
+
+
+# ---------- rate limits (429) ---------------------------------------------------------
+
+GEMINI_429 = json.dumps({"error": {"code": 429, "message": "You exceeded your current quota.", "details": [
+    {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+     "violations": [{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]},
+    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "37s"}]}})
+GEMINI_429_DAILY = GEMINI_429.replace("PerMinute", "PerDay")
+OK = json.dumps({"ops": [{"op": "add", "key": "home_city", "text": "Lives in Pune"}]})
+
+
+def scripted(*replies):
+    it = iter(replies)
+
+    def fn(system, user):
+        r = next(it)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    return fn
+
+
+def test_429_waits_for_the_requested_delay_then_succeeds():
+    slept = []
+    ex = LLMExtractor(scripted(llm_mod.LLMHTTPError("Gemini", 429, GEMINI_429), OK), sleeper=slept.append)
+    res = ex.extract(conv("I moved to Pune"), [])
+    assert slept == [37.5] and ex.fallbacks == 0
+    assert res.ops[0].text == "Lives in Pune"
+
+
+def test_429_without_delay_backs_off_exponentially():
+    slept = []
+    err = lambda: llm_mod.LLMHTTPError("Gemini", 429, "{}")
+    ex = LLMExtractor(scripted(err(), err(), llm_mod.LLMHTTPError("Gemini", 503, "{}"), OK), sleeper=slept.append)
+    ex.extract(conv("hi"), [])
+    assert slept == [2.5, 4.5, 8.5]
+
+
+def test_429_after_all_retries_falls_back_to_rules_but_keeps_llm_on():
+    slept = []
+    ex = LLMExtractor(scripted(*[llm_mod.LLMHTTPError("Gemini", 429, GEMINI_429)] * 3, OK),
+                      rate_retries=2, sleeper=slept.append)
+    res = ex.extract(conv("I moved to Goa last week"), [])
+    assert len(slept) == 2 and ex.fallbacks == 1 and not ex.disabled
+    assert any(o.key == "home_city" for o in res.ops)  # rules did it
+    assert ex.extract(conv("x"), []).ops[0].text == "Lives in Pune"  # next chat uses the LLM again
+
+
+def test_daily_quota_is_not_retried():
+    slept = []
+    ex = LLMExtractor(scripted(llm_mod.LLMHTTPError("Gemini", 429, GEMINI_429_DAILY)), sleeper=slept.append)
+    ex.extract(conv("I moved to Goa"), [])
+    assert slept == [] and ex.disabled
+
+
+def test_sleep_option_paces_calls():
+    slept = []
+    ex = LLMExtractor(scripted(OK, OK), sleep=5.0, sleeper=slept.append)
+    ex.extract(conv("a"), [])
+    ex.extract(conv("b"), [])
+    assert len(slept) == 1 and 4.5 < slept[0] <= 5.0

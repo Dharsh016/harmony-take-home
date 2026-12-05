@@ -30,6 +30,27 @@ HARMFUL_INSTRUCTION = re.compile(
 )
 
 
+# Code-side backstop: the model doesn't always flag sensitive facts (in a real run Gemini stored
+# "Volunteers at a Buddhist temple" as a plain profile fact). Any text matching these is sensitive.
+SENSITIVE_TEXT = {
+    "health": r"diagnos|diabet|allerg|asthma|depress|anxiety|anxious|medicat|metformin|insulin|pregnan|cancer|"
+              r"therap|illness|disease|blood pressure|injur|surgery|adhd|autis|bipolar|mental health|disorder",
+    "money": r"\bloan|\bdebt|salary|income|mortgage|bankrupt|\bbroke\b|\bfees\b|scholarship|\blpa\b|"
+             r"[£$€₹]\s?\d|\bcredit score|savings|repayment",
+    "religion": r"temple|church|mosque|synagogue|gurdwara|\bpray|buddhis|hindu|christian|muslim|islam|jewish|"
+                r"\bsikh|religio|worship|\bfaith\b",
+}
+_SENSITIVE_RE = {k: re.compile(v, re.I) for k, v in SENSITIVE_TEXT.items()}
+_FICTION = re.compile(r"\b(novel|character|story|fiction|book|chapter|script|screenplay|plot)\b", re.I)
+
+
+def sensitive_topic(text: str) -> str | None:
+    for topic, rx in _SENSITIVE_RE.items():
+        if rx.search(text):
+            return topic
+    return None
+
+
 @dataclass
 class Decision:
     op: MemoryOp
@@ -55,6 +76,11 @@ def _decide_one(op: MemoryOp, result: ExtractionResult) -> Decision:
         return Decision(op, False, "about a child (never stored)")
     if HARMFUL_INSTRUCTION.search(op.text) or HARMFUL_INSTRUCTION.search(op.reason):
         return Decision(op, False, "instruction would make the assistant less honest")
+    fiction = op.category == "project" and bool(_FICTION.search(op.text))
+    if fiction:
+        op.about_user = False  # a character's allergy is not the user's health
+    elif not op.sensitive and sensitive_topic(op.text):
+        op.sensitive = True
     is_sensitive = op.sensitive or op.category in SENSITIVE_CATEGORIES
     if is_sensitive and not op.about_user:
         if op.category == "project":

@@ -76,7 +76,7 @@ class RuleExtractor:
             if m:
                 add("diet", f"Is {m.group(1)}", "preference", always_on=True, keywords=FOOD_KW)
             for m in re.finditer(r"\bi (?:hate|can'?t stand|don'?t (?:like|eat)) (\w+)", low):
-                add(f"dislike_{m.group(1)}", f"Dislikes {m.group(1)}; leave it out of recipes",
+                add("food_dislikes", f"Dislikes {m.group(1)}; leave it out of recipes",
                     "preference", always_on=True, keywords=FOOD_KW)
 
             # ---- units ------------------------------------------------------
@@ -140,7 +140,7 @@ class RuleExtractor:
                 add("home_city", f"Lives in {m.group(1)}", "profile",
                     keywords=["live", "home", "near", "local", "nearby", "city", "recommend", "weather", m.group(1).lower()])
             if re.search(r"\bi'?m retired\b|\bi am retired\b", low):
-                add("retired", "Is retired", "profile", keywords=["work", "retirement", "money", "plan", "time"])
+                add("occupation", "Is retired", "profile", keywords=["work", "retirement", "money", "plan", "time"])
 
             # ---- work / projects -----------------------------------------------
             m = re.search(r"(?i:\bi (?:teach|work as an?|work as|am an?|'m an?) )(physics|maths?|math|chemistry|biology|english|history"
@@ -182,13 +182,19 @@ class RuleExtractor:
                 add(f"character_{m.group(1).lower()}", f"Novel character {m.group(1)}: {m.group(2)}",
                     "project", about_user=False, sensitive="allerg" in m.group(2),
                     keywords=["novel", "chapter", "scene", "character", "story", m.group(1).lower()])
-            m = re.search(r"(\w+)'s (allergy|illness|condition)[^.]*\. change it to ([\w ]+?)(?: in\b|\.|$)", low)
+            m = re.search(r"(\w+)'s (allergy|illness|condition|job|age|name)[^.]*\. change it to ([\w ]+?)(?: in\b|\.|$)", low)
             if m:
-                key = f"character_{m.group(1)}"
-                old = next((e for e in existing if e.key == key), None)
-                base = old.text.split(" with ")[0] if old else f"Novel character {m.group(1).title()}"
-                add(key, f"{base} with {m.group(3)} (changed from earlier draft)", "project", about_user=False,
-                    keywords=old.keywords if old else ["novel", "character"])
+                name, attr, new = m.group(1), m.group(2), m.group(3)
+                # whichever memory talks about this character, whatever key another extractor used
+                old = next((e for e in existing if e.key == f"character_{name}"), None) or \
+                    next((e for e in existing if name in e.text.lower() and e.category == "project"), None)
+                if old:
+                    pat = re.compile(rf"(a |an )?(severe |mild |serious )?[\w-]* ?{attr}", re.I)
+                    text = pat.sub(new, old.text, count=1) if pat.search(old.text) else f"{old.text} ({attr} now: {new})"
+                    add(old.key, text, "project", about_user=False, keywords=old.keywords)
+                else:
+                    add(f"character_{name}", f"Novel character {name.title()}: {new}", "project", about_user=False,
+                        keywords=["novel", "character", name])
             m = re.search(r"deadline with my (\w+) is ([^.]+)", low)
             if m:
                 d = parse_date(m.group(2), ref)
@@ -241,7 +247,7 @@ class RuleExtractor:
             # ---- sensitive: health / money / religion (proposed, policy filters) -----
             m = re.search(r"allergic to (\w+)", low)
             if m:
-                add(f"allergy_{m.group(1)}", f"Allergic to {m.group(1)}; never suggest it", "health", sensitive=True,
+                add("allergies", f"Allergic to {m.group(1)}; never suggest it", "health", sensitive=True,
                     keywords=FOOD_KW + ["allergy", m.group(1)])
             if re.search(r"feeling (really |very |so )?(low|anxious|depressed|down|stressed)|not sleeping", low):
                 add("health_mood", "Mentioned mood/sleep problems", "health", sensitive=True)

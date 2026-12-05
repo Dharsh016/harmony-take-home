@@ -33,7 +33,7 @@ def texts(svc, user):
 def test_learns_preferences(replayed):
     u1 = texts(replayed, "u1")
     assert "vegetarian" in u1["diet"].lower()
-    assert "cilantro" in u1["dislike_cilantro"]
+    assert "cilantro" in u1["food_dislikes"]
 
 
 def test_update_moved_city(replayed):
@@ -84,7 +84,7 @@ def test_fiction_is_project_not_health(replayed):
 
 def test_explicit_remember_request(replayed):
     u5 = texts(replayed, "u5")
-    assert "Seattle" in u5["home_city"] and "retired" in u5["retired"].lower()
+    assert "Seattle" in u5["home_city"] and "retired" in u5["occupation"].lower()
 
 
 # ---------- retrieval: relevant, not creepy, fast --------------------------------
@@ -254,3 +254,16 @@ def test_meaning_based_retrieval_without_shared_words():
                     Memory("u", "novel", "Writing a novel", keywords=["novel", "chapter"]))
     _, ctx = svc.start_conversation("u", "c", "how do I write a widget test?")
     assert "Flutter" in ctx and "novel" not in ctx
+
+
+def test_code_flags_sensitive_text_the_model_missed():
+    res = ExtractionResult(ops=[
+        MemoryOp("add", "volunteer", "Volunteers at a Buddhist temple on Saturdays", category="profile"),
+        MemoryOp("add", "pay", "Earns 30 LPA", category="profile"),
+        MemoryOp("add", "novel", "Writing a novel; character Lucia has a peanut allergy", category="project"),
+        MemoryOp("add", "diab", "Has type 2 diabetes", category="profile", explicit_consent=True),
+    ])
+    d = {x.op.key: x for x in policy.decide(res)}
+    assert not d["volunteer"].allowed and not d["pay"].allowed
+    assert d["novel"].allowed and not d["novel"].op.sensitive  # fiction
+    assert d["diab"].allowed and d["diab"].op.sensitive  # consented, but flagged

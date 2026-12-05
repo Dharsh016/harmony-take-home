@@ -24,12 +24,13 @@ from memory.service import MemoryService
 from memory.store import MemoryStore
 
 
-def make_service(db: str, use_llm: bool, today: date | None = None, model: str | None = None) -> MemoryService:
+def make_service(db: str, use_llm: bool, today: date | None = None, model: str | None = None,
+                 sleep: float = 0.0) -> MemoryService:
     if use_llm:
         fn = default_fn(model)
         if not fn:
             sys.exit("Set GEMINI_API_KEY or ANTHROPIC_API_KEY to use --llm")
-        extractor = LLMExtractor(fn)
+        extractor = LLMExtractor(fn, sleep=sleep)
     else:
         extractor = RuleExtractor()
     return MemoryService(MemoryStore(db), extractor, today)
@@ -76,6 +77,8 @@ def main(argv=None) -> None:
     p.add_argument("--db", default="memories.db")
     p.add_argument("--llm", action="store_true", help="use the LLM extractor")
     p.add_argument("--model", help="LLM model id, e.g. gemini-3.1-flash-lite (default: auto)")
+    p.add_argument("--sleep", type=float, default=0.0,
+                   help="seconds between LLM calls (free Gemini tier: try 4.5 for ~13 calls/min)")
     p.add_argument("--today", help="pretend today is YYYY-MM-DD")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("replay"); r.add_argument("path", nargs="?", default="data/conversations.jsonl")
@@ -91,13 +94,13 @@ def main(argv=None) -> None:
     a = p.parse_args(argv)
 
     today = date.fromisoformat(a.today) if a.today else None
-    svc = make_service(a.db, a.llm, today, a.model)
+    svc = make_service(a.db, a.llm, today, a.model, a.sleep)
     if a.cmd == "replay":
         replay(svc, a.path, verbose=not a.q)
         ex = svc.extractor
         if getattr(ex, "fn", None) is not None:
             used = "offline rules (LLM disabled after an API error)" if ex.disabled else getattr(ex.fn, "model", "?")
-            print(f"\n[extractor] {used}")
+            print(f"\n[extractor] {used}; rule fallbacks: {ex.fallbacks}; waited {ex.waited:.0f}s for rate limits")
         print("\n=== final memory ===")
         for u in svc.store.users():
             show(svc.store, u, svc.today())

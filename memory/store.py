@@ -85,6 +85,19 @@ class MemoryStore:
         self.db.commit()
         return self.get(m.user_id, m.key)  # type: ignore[return-value]
 
+    def rename_key(self, user_id: str, old: str, new: str) -> None:
+        """Move a memory to its canonical key. If both exist, keep the newer one."""
+        a, b = self.get(user_id, old), self.get(user_id, new)
+        if not a:
+            return
+        if b and (b.updated_at or "") >= (a.updated_at or ""):
+            self.db.execute("DELETE FROM memories WHERE user_id=? AND key=?", (user_id, old))
+        else:
+            if b:
+                self.db.execute("DELETE FROM memories WHERE user_id=? AND key=?", (user_id, new))
+            self.db.execute("UPDATE memories SET key=? WHERE user_id=? AND key=?", (new, user_id, old))
+        self.db.commit()
+
     def mark_used(self, user_id: str, keys: list[str], now: str | None = None) -> None:
         now = now or _now()
         self.db.executemany(

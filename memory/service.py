@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-from . import policy, retrieval
+from . import keys, policy, retrieval
 from .forget import THAT, match, parse_forget
 from .extractors.rules import OPT_OUT
 from .schema import Conversation, Memory
@@ -90,9 +90,19 @@ class MemoryService:
         return [m.text for m in hits]
 
     # ---- 1 + 4. learn / update ----------------------------------------------
+    def migrate_keys(self, user_id: str) -> None:
+        """Older memories may sit under non-canonical keys; move them to one slot each."""
+        for m in self.store.list(user_id):
+            k = keys.canonical_key(m.key)
+            if k != m.key:
+                self.store.rename_key(user_id, m.key, k)
+
     def end_conversation(self, conv: Conversation, session: Session | None = None) -> ApplyLog:
+        self.migrate_keys(conv.user_id)
         existing = self.store.list(conv.user_id)
         result = self.extractor.extract(conv, existing)
+        for op in result.ops:
+            keys.canonicalise(op, existing)  # one fact = one slot, whoever extracted it
         if session and (session.opt_out or session.forgot_unsaved):
             # Conservative: drop this chat's new facts rather than risk keeping the forgotten one.
             result.ops = [o for o in result.ops if o.op == "delete"] if session.forgot_unsaved else result.ops
