@@ -17,9 +17,13 @@ MONTHS = {m: i for i, m in enumerate(
 
 
 def stem(w: str) -> str:
-    for suf in ("ing", "es", "s", "ed"):
+    """Very small stemmer: lives/live/living -> liv, runs/running -> run."""
+    for suf in ("ing", "ed", "es", "s", "e"):
         if w.endswith(suf) and len(w) - len(suf) >= 3:
-            return w[: -len(suf)]
+            w = w[: -len(suf)]
+            break
+    if len(w) > 3 and w[-1] == w[-2]:  # running -> runn -> run
+        w = w[:-1]
     return w
 
 

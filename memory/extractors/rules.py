@@ -108,7 +108,7 @@ class RuleExtractor:
             if m:
                 near = re.search(r"near ([A-Z][a-zA-Z]+)", msg)
                 add("home_city", f"Lives in {m.group(1)}" + (f" (around {near.group(1)})" if near else ""),
-                    "profile", keywords=["near", "local", "nearby", "city", "recommend", "weather", m.group(1).lower()])
+                    "profile", keywords=["live", "home", "near", "local", "nearby", "city", "recommend", "weather", m.group(1).lower()])
             m = re.search(r"(?i:\bi live in )([A-Z][a-zA-Z]+)", msg)
             if m:
                 add("home_city", f"Lives in {m.group(1)}", "profile",

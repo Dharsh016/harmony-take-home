@@ -207,3 +207,9 @@ def test_llm_extractor_parses_and_policy_applies():
 def test_parse_forget(msg, expected):
     from memory.forget import parse_forget
     assert parse_forget(msg) == expected
+
+
+def test_forget_by_paraphrase(replayed):
+    s, _ = replayed.start_conversation("u5", "t", "hi")
+    assert replayed.on_user_message(s, "please forget where I live") == ["Lives in Seattle"]
+    assert replayed.store.get("u5", "home_city") is None
