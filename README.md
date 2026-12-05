@@ -162,7 +162,7 @@ free-tier quota partway, so some chats used the rules. The 3 misses and what I f
 
 ## Honest limits and trade-offs
 
-- **The LLM extractor has not run against a real model** (no API key in my environment). It is tested with fake models, including broken replies, so the first real run may need prompt tweaks.
+- **The latest LLM extractor fixes have not been re-run live.** Real Gemini runs scored 20/23, then 21/23 (see above). The fixes after the second run are tested by replaying its real replies, and the unseen set has no recorded LLM score.
 - **Meaning matching is a hand-built concept map**, not embeddings. Fast and predictable, but it only knows the topics in `concepts.py`. An embedding model would cover more paraphrases.
 - **"forget that"** = the memory most recently shown in this chat, or (if nothing stored matches) everything new from this chat. Safe but blunt.
 - Extraction happens when a chat ends; facts from the current chat aren't used until the next one.
