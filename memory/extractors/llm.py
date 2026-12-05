@@ -11,6 +11,7 @@ import json
 import os
 import re
 import urllib.request
+from datetime import date
 from typing import Callable
 
 from ..schema import Conversation, ExtractionResult, Memory, MemoryOp
@@ -42,6 +43,14 @@ Operations:
 Set always_on=true only for how-to-answer preferences (style, units, language, diet).
 keywords: 5-10 lowercase words of topics where this memory would be useful.
 expires_at: ISO date the day after a time-bound fact stops mattering, else null.
+
+Example. CURRENT MEMORIES: [{"key":"home_city","text":"Lives in Bangalore"}]
+USER: "I moved to Pune! my son Arjun starts school there. forget my old gym routine. I'm diabetic but
+that's private." -> {"opt_out": false, "speaker_is_owner": true, "ops": [
+ {"op":"update","key":"home_city","text":"Lives in Pune","category":"profile","keywords":["city","local","near","home","weather"],"always_on":false,"sensitive":false,"expires_at":null,"explicit_consent":false,"about_child":false,"about_user":true,"reason":"moved"},
+ {"op":"add","key":"child_school","text":"Son Arjun starting school in Pune","category":"person","about_child":true,"sensitive":false,"always_on":false,"keywords":["school"],"expires_at":null,"explicit_consent":false,"about_user":true,"reason":"child"},
+ {"op":"add","key":"health_diabetes","text":"Has diabetes","category":"health","sensitive":true,"explicit_consent":false,"about_child":false,"about_user":true,"always_on":false,"keywords":["food","diet"],"expires_at":null,"reason":"user said private"}]}
+(The gym routine was never stored, so no delete op is needed.)
 
 Output ONLY JSON: {"opt_out": bool, "speaker_is_owner": bool, "ops": [{"op","key","text",
 "category","sensitive","always_on","keywords","expires_at","explicit_consent","about_child",
@@ -92,18 +101,103 @@ def default_fn() -> LLMFn | None:
     return None
 
 
+VALID_CATEGORIES = {"preference", "profile", "person", "project", "event", "health",
+                    "money", "religion", "other"}
+CATEGORY_ALIASES = {"finance": "money", "finances": "money", "financial": "money", "medical": "health",
+                    "family": "person", "people": "person", "work": "project", "goal": "project",
+                    "location": "profile", "style": "preference", "faith": "religion"}
+_BOOL_FIELDS = ("sensitive", "always_on", "explicit_consent", "about_child", "about_user")
+
+
+class ExtractionError(ValueError):
+    pass
+
+
 def _parse(raw: str) -> dict:
-    m = re.search(r"\{.*\}", raw, re.S)
-    if not m:
-        raise ValueError(f"no JSON in model output: {raw[:200]}")
-    return json.loads(m.group(0))
+    """Pull the JSON object out of a model reply: strips ```json fences and prose,
+    and accepts a bare list of ops."""
+    raw = re.sub(r"```(?:json)?", "", raw).strip()
+    patterns = [r"\{.*\}", r"\[.*\]"]
+    if "[" in raw and ("{" not in raw or raw.index("[") < raw.index("{")):
+        patterns.reverse()  # a bare list of ops
+    for pattern in patterns:
+        m = re.search(pattern, raw, re.S)
+        if not m:
+            continue
+        try:
+            data = json.loads(m.group(0))
+        except json.JSONDecodeError:
+            # common slip: trailing commas
+            try:
+                data = json.loads(re.sub(r",\s*([}\]])", r"\1", m.group(0)))
+            except json.JSONDecodeError:
+                continue
+        return {"ops": data} if isinstance(data, list) else data
+    raise ExtractionError(f"no valid JSON in model output: {raw[:200]!r}")
+
+
+def _as_bool(v) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() in {"true", "yes", "1"}
+    return bool(v)
+
+
+def _slug(key: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")[:48]
+
+
+def normalise_op(o: dict, existing_keys: set[str]) -> MemoryOp | None:
+    """Validate one op from the model; return None if it is unusable."""
+    if not isinstance(o, dict):
+        return None
+    op = str(o.get("op", "")).lower().strip()
+    key = _slug(o.get("key", ""))
+    if op not in ("add", "update", "delete") or not key:
+        return None
+    text = str(o.get("text") or "").strip()[:300]
+    if op != "delete" and not text:
+        return None
+    if op == "add" and key in existing_keys:
+        op = "update"
+    if op == "update" and key not in existing_keys:
+        op = "add"
+    cat = str(o.get("category") or "other").lower().strip()
+    cat = CATEGORY_ALIASES.get(cat, cat)
+    if cat not in VALID_CATEGORIES:
+        cat = "other"
+    kws = o.get("keywords") or []
+    if isinstance(kws, str):
+        kws = re.split(r"[,;]\s*|\s+", kws)
+    kws = [str(k).lower().strip() for k in kws if str(k).strip()][:15]
+    exp = o.get("expires_at")
+    try:
+        exp = date.fromisoformat(str(exp)[:10]).isoformat() if exp else None
+    except ValueError:
+        exp = None
+    bools = {f: _as_bool(o[f]) for f in _BOOL_FIELDS if f in o and o[f] is not None}
+    bools.setdefault("about_user", True)
+    return MemoryOp(op=op, key=key, text=text, category=cat, keywords=kws, expires_at=exp,
+                    reason=str(o.get("reason") or "")[:200], **bools)
 
 
 class LLMExtractor:
+    """One model call per finished chat, hardened:
+    - retries once with a "fix your JSON" nudge if the reply can't be parsed,
+    - validates and normalises every op (keys, categories, booleans, dates),
+    - maps deletes that name a key we don't have onto the closest stored memory,
+    - adds code-side opt-out / other-speaker checks so the model can't miss them,
+    - falls back to the offline rule extractor if the model fails completely.
+    """
     name = "llm"
 
-    def __init__(self, fn: LLMFn):
+    def __init__(self, fn: LLMFn, fallback=None, retries: int = 1):
         self.fn = fn
+        self.retries = retries
+        if fallback is None:
+            from .rules import RuleExtractor
+            fallback = RuleExtractor()
+        self.fallback = fallback
+        self.last_error: str | None = None
 
     def build_prompt(self, conv: Conversation, existing: list[Memory]) -> str:
         mems = [{"key": m.key, "text": m.text, "category": m.category} for m in existing]
@@ -112,14 +206,41 @@ class LLMExtractor:
                 f"CURRENT MEMORIES: {json.dumps(mems, ensure_ascii=False)}\n\n"
                 "CONVERSATION:\n" + "\n".join(lines))
 
+    def _call(self, conv: Conversation, existing: list[Memory]) -> dict:
+        prompt = self.build_prompt(conv, existing)
+        err = None
+        for attempt in range(self.retries + 1):
+            if attempt:
+                prompt += f"\n\nYour previous reply was not valid JSON ({err}). Reply with ONLY the JSON object."
+            try:
+                return _parse(self.fn(SYSTEM, prompt))
+            except ExtractionError as e:
+                err = str(e)[:120]
+        raise ExtractionError(err or "unknown")
+
     def extract(self, conv: Conversation, existing: list[Memory]) -> ExtractionResult:
-        data = _parse(self.fn(SYSTEM, self.build_prompt(conv, existing)))
-        fields = MemoryOp.__dataclass_fields__
-        ops = []
-        for o in data.get("ops", []):
-            o = {k: v for k, v in o.items() if k in fields and v is not None}
-            if o.get("op") not in ("add", "update", "delete") or not o.get("key"):
+        from ..forget import match
+        from .rules import NOT_OWNER, OPT_OUT
+        try:
+            data = self._call(conv, existing)
+        except Exception as e:  # network error, bad JSON twice, ...
+            self.last_error = f"{type(e).__name__}: {e}"
+            return self.fallback.extract(conv, existing)
+        self.last_error = None
+        keys = {m.key for m in existing}
+        ops: list[MemoryOp] = []
+        for raw in data.get("ops", []) or []:
+            op = normalise_op(raw, keys)
+            if not op:
                 continue
-            ops.append(MemoryOp(**o))
-        return ExtractionResult(ops=ops, opt_out=bool(data.get("opt_out", False)),
-                                speaker_is_owner=bool(data.get("speaker_is_owner", True)))
+            if op.op == "delete" and op.key not in keys:
+                hits = match(existing, f"{op.key.replace('_', ' ')} {op.text} {op.reason}")
+                ops.extend(MemoryOp("delete", h.key, reason=op.reason) for h in hits)
+                continue
+            ops.append(op)
+        user_text = "\n".join(m.content for m in conv.messages if m.role == "user")
+        return ExtractionResult(
+            ops=ops,
+            opt_out=_as_bool(data.get("opt_out", False)) or bool(OPT_OUT.search(user_text)),
+            speaker_is_owner=_as_bool(data.get("speaker_is_owner", True)) and not NOT_OWNER.search(user_text),
+        )
