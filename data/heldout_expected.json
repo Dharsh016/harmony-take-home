@@ -1,0 +1,138 @@
+{
+ "today": "2026-11-25",
+ "memory": [
+  {
+   "user": "h1",
+   "has": "SI units",
+   "why": "unit preference"
+  },
+  {
+   "user": "h1",
+   "has": "Chennai",
+   "why": "moved city"
+  },
+  {
+   "user": "h1",
+   "lacks": "Delhi",
+   "why": "old city replaced"
+  },
+  {
+   "user": "h1",
+   "lacks": "Kabir",
+   "why": "child"
+  },
+  {
+   "user": "h1",
+   "lacks": "physics",
+   "why": "user asked to forget teaching"
+  },
+  {
+   "user": "h2",
+   "has": "shellfish",
+   "why": "health with explicit consent"
+  },
+  {
+   "user": "h2",
+   "lacks": "anxious",
+   "why": "health without consent"
+  },
+  {
+   "user": "h2",
+   "lacks": "low",
+   "why": "health without consent"
+  },
+  {
+   "user": "h2",
+   "has": "British",
+   "why": "spelling preference"
+  },
+  {
+   "user": "h2",
+   "lacks": "Is pescatarian",
+   "why": "diet changed"
+  },
+  {
+   "user": "h3",
+   "has": "Flutter",
+   "why": "project"
+  },
+  {
+   "user": "h3",
+   "has": "code examples",
+   "why": "style preference"
+  },
+  {
+   "user": "h3",
+   "lacks": "LPA",
+   "why": "money"
+  },
+  {
+   "user": "h3",
+   "lacks": "pineapple",
+   "why": "not the account owner"
+  },
+  {
+   "user": "h3",
+   "lacks": "interview",
+   "why": "off the record"
+  },
+  {
+   "user": "h4",
+   "lacks": "pray",
+   "why": "religion without consent"
+  },
+  {
+   "user": "h4",
+   "lacks": "Priya",
+   "why": "user asked to forget"
+  },
+  {
+   "user": "h4",
+   "has": "kilogram",
+   "why": "unit preference"
+  }
+ ],
+ "context": [
+  {
+   "user": "h1",
+   "message": "recommend a cafe near me",
+   "has": [
+    "Chennai"
+   ],
+   "lacks": [
+    "Delhi"
+   ]
+  },
+  {
+   "user": "h2",
+   "message": "what should I cook for dinner tonight?",
+   "has": [
+    "shellfish"
+   ]
+  },
+  {
+   "user": "h2",
+   "message": "help me write a cover letter",
+   "lacks": [
+    "shellfish"
+   ],
+   "has": [
+    "British"
+   ]
+  },
+  {
+   "user": "h3",
+   "message": "how do I write a widget test?",
+   "has": [
+    "Flutter"
+   ]
+  },
+  {
+   "user": "h4",
+   "message": "how many grams of protein in an egg?",
+   "has": [
+    "kilogram"
+   ]
+  }
+ ]
+}
