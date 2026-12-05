@@ -17,7 +17,7 @@ python cli.py --db demo.db delete u1 3       # delete by id
 python cli.py --db demo.db chat u1           # type messages; see memory context and forgets live
 python cli.py --db demo.db prune --days 180  # let unused memories fade
 python api.py --db demo.db                   # web page at http://127.0.0.1:8000 + JSON API (phone or laptop)
-python -m pytest -q                          # 36 tests
+python -m pytest -q                          # 39 tests
 python scripts/eval.py                       # score on held-out chats (add --llm for the LLM extractor)
 python scripts/cost.py                       # Finance check
 ```
@@ -26,9 +26,22 @@ By default it uses an **offline rule extractor**, so everything runs with no API
 For real use (and for unseen conversations) use the **LLM extractor**:
 
 ```bash
-export GEMINI_API_KEY=...        # or ANTHROPIC_API_KEY=...   (optional: HARMONY_MODEL=...)
+export GEMINI_API_KEY=...            # Windows PowerShell: $env:GEMINI_API_KEY="..."
 python cli.py --llm --db llm.db replay
+python cli.py --llm --model gemini-3.1-flash-lite --db llm.db replay   # pick a model
+python cli.py models                 # list the Gemini models your key can use
+python scripts/eval.py --llm         # score it on the held-out chats
 ```
+
+**Model choice.** Google retires Gemini model ids often (`gemini-2.5-flash-lite` now returns
+404 for new keys). With no `--model` (or `HARMONY_MODEL`), it tries `gemini-3.1-flash-lite`,
+then `gemini-3.5-flash-lite`, then `gemini-flash-lite-latest`, and if all are gone it picks a
+Flash-Lite model from your key's model list. The model used is printed at the end of `replay`.
+With `ANTHROPIC_API_KEY` instead, the default is `claude-haiku-5-5`.
+
+**If the API fails** (bad key, unknown model, network), it prints one short line such as
+`Gemini API error 400: API key not valid` (the key is never printed), stops calling the API
+for the rest of the run, and carries on with the offline rules. It doesn't crash.
 
 ## How it works
 
@@ -68,7 +81,7 @@ or a user trying to inject an instruction can't get past it.
 | Users: forget = gone everywhere, at once | Hard delete from one server-side store, before the reply. We **don't keep transcripts**, so nothing else holds the fact. A tombstone keeps only the key, to stop re-learning from the same chat. "forget that" about something not saved yet blocks learning from that chat. | |
 | Product: never creepy | Contextual memories appear only when relevant; the prompt says "use quietly, don't recite". | |
 | Users: phone and laptop | Memory lives on the server keyed by `user_id` (`api.py`), not on the device. | |
-| Finance: < $0.02/user/month | ~$0.008 with Gemini 2.5 Flash-Lite at 30 chats/month (`scripts/cost.py`). Break-even is ~77 chats/month. | One call per chat, none per message. |
+| Finance: < $0.02/user/month | With `gemini-3.1-flash-lite` ($0.25/$1.50 per 1M tokens) at 30 chats/month: $0.026 on the normal API (**over**), **$0.013 with the Batch API** (~50% off; fine because extraction runs after the chat, not during it). `python scripts/cost.py --batch`. | One call per chat, none per message. Batch, plus skipping chats with nothing to learn, keeps it under budget. |
 | Engineering: < 300 ms | Retrieval ~0.1 ms (tested with 500 memories). Extraction runs after the chat. | |
 | Founder: ship tomorrow | No infra, stdlib only, offline demo. | |
 
@@ -117,7 +130,7 @@ with a key to score it.
 ```
 memory/        schema, store (SQLite), policy, retrieval, concepts, forget, service, extractors/{llm,rules}
 cli.py api.py  demo interfaces; web/index.html is the memory page
-tests/         36 tests incl. golden replay of the dataset and both eval sets
+tests/         39 tests incl. golden replay of the dataset and both eval sets
 scripts/       cost.py, eval.py
 data/          conversations.jsonl (given), heldout.jsonl, unseen.jsonl (+ expected results)
 sessions/      coding-agent sessions (complete, unedited)

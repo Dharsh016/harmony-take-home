@@ -66,3 +66,66 @@ def test_code_side_opt_out_and_other_speaker_checks():
                                     "ops": [{"op": "add", "key": "k", "text": "t"}]})
     assert LLMExtractor(fake).extract(conv("please don't save anything from this chat"), []).opt_out
     assert not LLMExtractor(fake).extract(conv("hi, this is Ana, Raj's wife, using his account"), []).speaker_is_owner
+
+
+# ---------- provider errors (no network: _request is faked) ---------------------------
+
+import pytest
+
+from memory.extractors import llm as llm_mod
+
+
+def test_gemini_skips_retired_model_ids(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-key-123")
+    monkeypatch.delenv("HARMONY_MODEL", raising=False)
+    tried = []
+
+    def fake_request(url, headers, body, provider):
+        tried.append(url)
+        if llm_mod.GEMINI_DEFAULTS[0] in url:
+            raise llm_mod.LLMHTTPError("Gemini", 404, '{"error": {"message": "model not found"}}')
+        return {"candidates": [{"content": {"parts": [{"text": '{"ops": []}'}]}}]}
+
+    monkeypatch.setattr(llm_mod, "_request", fake_request)
+    fn = llm_mod.gemini_fn()
+    assert fn("s", "u") == '{"ops": []}'
+    assert fn.model == llm_mod.GEMINI_DEFAULTS[1]
+    fn("s", "u")
+    assert len(tried) == 3  # remembers the working model
+
+
+def test_gemini_auto_picks_from_model_list(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("HARMONY_MODEL", raising=False)
+
+    def fake_request(url, headers, body, provider):
+        if url.endswith("/models?pageSize=200"):
+            return {"models": [
+                {"name": "models/gemini-9-pro", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-9-flash-lite-preview", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-9-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/embedding-9", "supportedGenerationMethods": ["embedContent"]}]}
+        if "gemini-9-flash-lite:" in url:
+            return {"candidates": [{"content": {"parts": [{"text": "{}"}]}}]}
+        raise llm_mod.LLMHTTPError("Gemini", 404, "gone")
+
+    monkeypatch.setattr(llm_mod, "_request", fake_request)
+    fn = llm_mod.gemini_fn()
+    fn("s", "u")
+    assert fn.model == "gemini-9-flash-lite"
+
+
+def test_fatal_api_error_falls_back_once_and_hides_key(monkeypatch, capsys):
+    calls = []
+
+    def bad(system, user):
+        calls.append(1)
+        raise llm_mod.LLMHTTPError("Gemini", 401, '{"error": {"message": "API key not valid"}}')
+
+    ex = LLMExtractor(bad)
+    r1 = ex.extract(conv("I moved to Pune last week"), [])
+    r2 = ex.extract(conv("I live in Goa"), [])
+    assert any(o.key == "home_city" for o in r1.ops) and any(o.key == "home_city" for o in r2.ops)
+    assert len(calls) == 1 and ex.disabled  # stops calling a broken API
+    err = capsys.readouterr().err
+    assert "Gemini API error 401: API key not valid" in err and "secret" not in err

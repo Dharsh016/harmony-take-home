@@ -16,9 +16,9 @@ sys.path.insert(0, str(ROOT))
 from cli import make_service, replay  # noqa: E402
 
 
-def run(use_llm: bool, data: str, expected: str, verbose: bool = True) -> tuple[int, int]:
+def run(use_llm: bool, data: str, expected: str, verbose: bool = True, model: str | None = None) -> tuple[int, int]:
     exp = json.load(open(expected, encoding="utf-8"))
-    svc = make_service(":memory:", use_llm)
+    svc = make_service(":memory:", use_llm, model=model)
     replay(svc, data, verbose=False)
     svc._today = date.fromisoformat(exp["today"])
     ok = total = 0
@@ -45,7 +45,8 @@ def run(use_llm: bool, data: str, expected: str, verbose: bool = True) -> tuple[
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--llm", action="store_true")
+    p.add_argument("--model")
     p.add_argument("--data", default=str(ROOT / "data/heldout.jsonl"))
     p.add_argument("--expected", default=str(ROOT / "data/heldout_expected.json"))
     a = p.parse_args()
-    run(a.llm, a.data, a.expected)
+    run(a.llm, a.data, a.expected, model=a.model)

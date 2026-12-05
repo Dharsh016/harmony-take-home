@@ -24,9 +24,9 @@ from memory.service import MemoryService
 from memory.store import MemoryStore
 
 
-def make_service(db: str, use_llm: bool, today: date | None = None) -> MemoryService:
+def make_service(db: str, use_llm: bool, today: date | None = None, model: str | None = None) -> MemoryService:
     if use_llm:
-        fn = default_fn()
+        fn = default_fn(model)
         if not fn:
             sys.exit("Set GEMINI_API_KEY or ANTHROPIC_API_KEY to use --llm")
         extractor = LLMExtractor(fn)
@@ -75,6 +75,7 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--db", default="memories.db")
     p.add_argument("--llm", action="store_true", help="use the LLM extractor")
+    p.add_argument("--model", help="LLM model id, e.g. gemini-3.1-flash-lite (default: auto)")
     p.add_argument("--today", help="pretend today is YYYY-MM-DD")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("replay"); r.add_argument("path", nargs="?", default="data/conversations.jsonl")
@@ -85,13 +86,18 @@ def main(argv=None) -> None:
     f = sub.add_parser("forget"); f.add_argument("user"); f.add_argument("what")
     c = sub.add_parser("context"); c.add_argument("user"); c.add_argument("message")
     sub.add_parser("chat").add_argument("user")
+    sub.add_parser("models", help="list Gemini models your key can use")
     pr = sub.add_parser("prune"); pr.add_argument("user", nargs="?"); pr.add_argument("--days", type=int, default=180)
     a = p.parse_args(argv)
 
     today = date.fromisoformat(a.today) if a.today else None
-    svc = make_service(a.db, a.llm, today)
+    svc = make_service(a.db, a.llm, today, a.model)
     if a.cmd == "replay":
         replay(svc, a.path, verbose=not a.q)
+        ex = svc.extractor
+        if getattr(ex, "fn", None) is not None:
+            used = "offline rules (LLM disabled after an API error)" if ex.disabled else getattr(ex.fn, "model", "?")
+            print(f"\n[extractor] {used}")
         print("\n=== final memory ===")
         for u in svc.store.users():
             show(svc.store, u, svc.today())
@@ -108,6 +114,12 @@ def main(argv=None) -> None:
     elif a.cmd == "context":
         _, ctx = svc.start_conversation(a.user, "cli", a.message, mark_used=False)
         print(ctx or "(no memories used)")
+    elif a.cmd == "models":
+        import os
+        from memory.extractors.llm import gemini_models
+        if not os.environ.get("GEMINI_API_KEY"):
+            sys.exit("Set GEMINI_API_KEY first")
+        print("\n".join(gemini_models(os.environ["GEMINI_API_KEY"])))
     elif a.cmd == "prune":
         for u in ([a.user] if a.user else svc.store.users()):
             for t in svc.prune(u, a.days):

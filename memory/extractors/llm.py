@@ -2,14 +2,17 @@
 
 Providers are called over plain HTTPS (stdlib only) so there are no SDK deps:
 - anthropic: ANTHROPIC_API_KEY, model from HARMONY_MODEL (default claude-haiku-5-5)
-- gemini:    GEMINI_API_KEY,    model from HARMONY_MODEL (default gemini-2.5-flash-lite)
+- gemini:    GEMINI_API_KEY,    model from --model / HARMONY_MODEL, else the first of
+             GEMINI_DEFAULTS that exists, else one picked from the key's model list
 Any callable `fn(system, user) -> str` can be passed instead (used by tests).
 """
 from __future__ import annotations
 
 import json
 import os
+import sys
 import re
+import urllib.error
 import urllib.request
 from datetime import date
 from typing import Callable
@@ -59,45 +62,115 @@ Output ONLY JSON: {"opt_out": bool, "speaker_is_owner": bool, "ops": [{"op","key
 LLMFn = Callable[[str, str], str]
 
 
-def _post(url: str, headers: dict, body: dict) -> dict:
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read())
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+# Google retires Gemini model ids often (2.5 Flash-Lite now returns 404 for new users).
+# We try these in order and, if all are gone, ask the API which models this key can use.
+GEMINI_DEFAULTS = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"]
+
+
+class LLMHTTPError(RuntimeError):
+    """Short, readable API error: status + the API's own message. Never contains the key."""
+
+    def __init__(self, provider: str, status: int, body: str):
+        try:
+            msg = json.loads(body).get("error", {}).get("message", body)
+        except (ValueError, AttributeError):
+            msg = body
+        self.status = status
+        super().__init__(f"{provider} API error {status}: {str(msg).strip()[:300]}")
+
+    @property
+    def fatal(self) -> bool:  # bad key / model / request: retrying every chat won't help
+        return self.status in (400, 401, 403, 404)
+
+
+def _request(url: str, headers: dict, body: dict | None, provider: str) -> dict:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise LLMHTTPError(provider, e.code, e.read().decode("utf-8", "replace")) from None
 
 
 def anthropic_fn(model: str | None = None) -> LLMFn:
     key = os.environ["ANTHROPIC_API_KEY"]
-    model = model or os.environ.get("HARMONY_MODEL", "claude-haiku-5-5")
+    model = model or os.environ.get("HARMONY_MODEL") or "claude-haiku-5-5"
     base = os.environ.get("HARMONY_ANTHROPIC_BASE_URL", "https://api.anthropic.com").rstrip("/")
 
     def call(system: str, user: str) -> str:
-        out = _post(f"{base}/v1/messages",
-                    {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                    {"model": model, "max_tokens": 1500, "system": system,
-                     "messages": [{"role": "user", "content": user}]})
+        out = _request(f"{base}/v1/messages",
+                       {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                       {"model": model, "max_tokens": 1500, "system": system,
+                        "messages": [{"role": "user", "content": user}]}, "Anthropic")
         return "".join(b.get("text", "") for b in out["content"])
+    call.model = model  # type: ignore[attr-defined]
     return call
+
+
+def gemini_models(key: str) -> list[str]:
+    """Model ids this key can call generateContent on (newest-looking first)."""
+    out = _request(f"{GEMINI_BASE}/models?pageSize=200", {"x-goog-api-key": key}, None, "Gemini")
+    ids = [m["name"].split("/", 1)[-1] for m in out.get("models", [])
+           if "generateContent" in m.get("supportedGenerationMethods", [])]
+    return sorted(ids, reverse=True)
+
+
+def _pick_gemini(ids: list[str]) -> str | None:
+    for want in ("flash-lite", "flash"):
+        good = [i for i in ids if want in i and not any(x in i for x in ("preview", "exp", "tts", "image", "audio", "live"))]
+        if good:
+            return good[0]
+    return None
 
 
 def gemini_fn(model: str | None = None) -> LLMFn:
     key = os.environ["GEMINI_API_KEY"]
-    model = model or os.environ.get("HARMONY_MODEL", "gemini-2.5-flash-lite")
+    chosen = model or os.environ.get("HARMONY_MODEL")
+    candidates = [chosen] if chosen else list(GEMINI_DEFAULTS)
+    state = {"model": None}
+
+    def generate(m: str, system: str, user: str) -> str:
+        out = _request(f"{GEMINI_BASE}/models/{m}:generateContent",
+                       {"x-goog-api-key": key, "content-type": "application/json"},
+                       {"systemInstruction": {"parts": [{"text": system}]},
+                        "contents": [{"role": "user", "parts": [{"text": user}]}],
+                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}, "Gemini")
+        return out["candidates"][0]["content"]["parts"][0]["text"]
 
     def call(system: str, user: str) -> str:
-        out = _post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                    {"x-goog-api-key": key, "content-type": "application/json"},
-                    {"systemInstruction": {"parts": [{"text": system}]},
-                     "contents": [{"role": "user", "parts": [{"text": user}]}],
-                     "generationConfig": {"responseMimeType": "application/json", "temperature": 0}})
-        return out["candidates"][0]["content"]["parts"][0]["text"]
+        if state["model"]:
+            return generate(state["model"], system, user)
+        last = None
+        for m in candidates:
+            try:
+                text = generate(m, system, user)
+                state["model"] = m
+                call.model = m  # type: ignore[attr-defined]
+                return text
+            except LLMHTTPError as e:
+                if e.status != 404:
+                    raise
+                last = e
+        if chosen:  # the user named a model and it doesn't exist: say so, list real ones
+            ids = gemini_models(key)
+            raise LLMHTTPError("Gemini", 404, f"model '{chosen}' not found. Available: {', '.join(ids[:12])}")
+        m = _pick_gemini(gemini_models(key))
+        if not m:
+            raise last or LLMHTTPError("Gemini", 404, "no usable Flash model for this key")
+        state["model"] = m
+        call.model = m  # type: ignore[attr-defined]
+        return generate(m, system, user)
+    call.model = chosen or GEMINI_DEFAULTS[0]  # type: ignore[attr-defined]
     return call
 
 
-def default_fn() -> LLMFn | None:
+def default_fn(model: str | None = None) -> LLMFn | None:
     if os.environ.get("GEMINI_API_KEY"):
-        return gemini_fn()
+        return gemini_fn(model)
     if os.environ.get("ANTHROPIC_API_KEY"):
-        return anthropic_fn()
+        return anthropic_fn(model)
     return None
 
 
@@ -198,6 +271,7 @@ class LLMExtractor:
             fallback = RuleExtractor()
         self.fallback = fallback
         self.last_error: str | None = None
+        self.disabled = False  # set after a fatal API error (bad key/model): stop calling the API
 
     def build_prompt(self, conv: Conversation, existing: list[Memory]) -> str:
         mems = [{"key": m.key, "text": m.text, "category": m.category} for m in existing]
@@ -221,10 +295,16 @@ class LLMExtractor:
     def extract(self, conv: Conversation, existing: list[Memory]) -> ExtractionResult:
         from ..forget import match
         from .rules import NOT_OWNER, OPT_OUT
+        if self.disabled:
+            return self.fallback.extract(conv, existing)
         try:
             data = self._call(conv, existing)
-        except Exception as e:  # network error, bad JSON twice, ...
-            self.last_error = f"{type(e).__name__}: {e}"
+        except Exception as e:  # API error, network error, bad JSON twice, ...
+            self.last_error = str(e) if isinstance(e, LLMHTTPError) else f"{type(e).__name__}: {e}"
+            if isinstance(e, LLMHTTPError) and e.fatal:
+                self.disabled = True
+            print(f"[memory] LLM extraction failed, using offline rules instead. {self.last_error}",
+                  file=sys.stderr)
             return self.fallback.extract(conv, existing)
         self.last_error = None
         keys = {m.key for m in existing}
