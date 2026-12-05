@@ -15,6 +15,9 @@ _PATTERNS = [
     r"\b(?:don'?t|do not|stop) (?:remember(?:ing)?|stor(?:e|ing)|sav(?:e|ing)|keep(?:ing)?)\s+(?:that\s+)?(?P<x>.+)",
     r"\b(?:delete|remove|erase) (?:the )?(?:memory|memories)? ?(?:about|of|that)\s+(?P<x>.+)",
     r"\bolvida (?:lo de|que)\s+(?P<x>.+)",  # basic Spanish
+    # "forget my diabetes" -- only as a command (sentence start or after please/can you),
+    # so "I always forget my keys" is not a forget request.
+    r"(?:^|[.!?]\s*|please |can you |could you )forget (?P<x>.+)",
 ]
 _BARE = re.compile(r"\b(forget (that|it|this)|olvida eso)\s*[.!]*\s*$", re.I)
 
