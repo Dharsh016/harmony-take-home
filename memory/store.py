@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from array import array
 from datetime import datetime, timezone
 
 from .schema import Memory
@@ -55,10 +56,41 @@ def _now() -> str:
 
 
 class MemoryStore:
-    def __init__(self, path: str = ":memory:"):
+    def __init__(self, path: str = ":memory:", embedder=None):
+        self.embedder = embedder  # optional, see embeddings.py
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add the embedding columns to databases made before they existed."""
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(memories)")}
+        for col, kind in (("embedding", "BLOB"), ("embedding_model", "TEXT")):
+            if col not in have:
+                self.db.execute(f"ALTER TABLE memories ADD COLUMN {col} {kind}")
+        self.db.commit()
+
+    def vectors(self, user_id: str) -> dict[str, list[float]]:
+        """key -> embedding of the memory text. Fills in any that are missing or from another model."""
+        if not self.embedder:
+            return {}
+        q = "SELECT key, text, embedding, embedding_model FROM memories WHERE user_id=?"
+        rows = self.db.execute(q, (user_id,)).fetchall()
+        out = {r["key"]: array("f", r["embedding"]).tolist() for r in rows
+               if r["embedding"] and r["embedding_model"] == self.embedder.name}
+        missing = [r for r in rows if r["key"] not in out]
+        if missing:
+            for r, v in zip(missing, self.embedder.embed([r["text"] for r in missing])):
+                self._save_vector(user_id, r["key"], v)
+                out[r["key"]] = v
+            self.db.commit()
+        return out
+
+    def _save_vector(self, user_id: str, key: str, vector: list[float] | None) -> None:
+        blob, model = (array("f", vector).tobytes(), self.embedder.name) if vector else (None, None)
+        self.db.execute("UPDATE memories SET embedding=?, embedding_model=? WHERE user_id=? AND key=?",
+                        (blob, model, user_id, key))
 
     # ---- reads -------------------------------------------------------
     def list(self, user_id: str) -> list[Memory]:
@@ -91,6 +123,9 @@ class MemoryStore:
             (m.user_id, m.key, m.text, m.category, int(m.sensitive), int(m.always_on),
              json.dumps(m.keywords), m.expires_at, m.source, now, now),
         )
+        # Embed only the stored fact, never the transcript. Cleared if there is no model,
+        # so an old vector can't outlive the text it was made from.
+        self._save_vector(m.user_id, m.key, self.embedder.embed([m.text])[0] if self.embedder else None)
         self.db.commit()
         return self.get(m.user_id, m.key)  # type: ignore[return-value]
 

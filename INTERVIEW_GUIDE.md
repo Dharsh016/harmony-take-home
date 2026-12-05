@@ -33,8 +33,8 @@ Different people asked for different things. Some clash. I had to choose.
 | Product | Never creepy | Memories show up only when the topic matches. The assistant is told not to recite them. | No "out of nowhere" moments. |
 | Users | Works on phone and laptop | Memory lives on the server, by user id, not on the device. | Same memories on every device. |
 | Finance | Under $0.02 per user per month | One cheap AI call per **finished chat**, not per message. Batch API brings it to ~$0.014. | `scripts/cost.py` shows the maths. |
-| Engineering | Add under 300 ms | Picking memories uses no AI. It is a database read plus simple scoring: about 1 ms. Learning happens after the chat. | Well under the limit. |
-| Founder | Ship tomorrow | Plain Python, SQLite, no extra installs. Works offline with no API key. | Fast to run anywhere. |
+| Engineering | Add under 300 ms | Picking memories uses no AI. It is a database read, a small local model and simple scoring: about 10 ms. Learning happens after the chat. | Well under the limit. |
+| Founder | Ship tomorrow | Plain Python, SQLite. The local model is an optional install. Works offline with no API key. | Fast to run anywhere. |
 
 **Be honest in the interview:** I built this with an AI coding assistant (Claude Code), as
 the brief allowed. I made the choices above and checked the results. Real Gemini runs showed
@@ -108,6 +108,7 @@ the safety rules still hold.
 | `policy.py` | **Safety rules in code.** Blocks: opt-out chats, someone else typing, children, harmful instructions ("always agree with me"), sensitive facts without permission. Also detects health/money/religion words itself. | Runs after any extractor. |
 | `keys.py` | Standard slot names (`home_city`, `diet`, `reply_language`...). Maps the AI's names (`bakery_hours`) to the standard one (`business_hours`). One fact = one memory. | Runs before `policy.py`. |
 | `retrieval.py` | Picks which memories go into a new chat. Always-on preferences, plus on-topic ones. Sensitive ones need a direct match. Expired ones skipped. Fresh ones ranked higher. | Called by `service.start_conversation`. |
+| `embeddings.py` | Optional small model on your own machine (`pip install fastembed`). Spots food questions by meaning ("I'm hungry"). Thresholds live here. | Used by `store.py` and `retrieval.py`. |
 | `concepts.py` | A small topic map ("cook", "dinner", "recipe" → food). Lets "what should I cook?" find a diet memory with no shared word. | Used by `retrieval.py`. |
 | `forget.py` | Understands "forget that", "forget what I told you about X", "don't store that", and finds the matching memories. | Used by `service.on_user_message` and `rules.py`. |
 | `text.py` | Small helpers: split text into words, simple stemming (lives → liv), read dates like "12 December". | Used everywhere. |
@@ -127,7 +128,7 @@ the safety rules still hold.
 | `eval.py` | Runs a set of chats and checks the expected results. Prints PASS/FAIL and a score. `--llm` uses Gemini. `-v` shows each chat. |
 | `cost.py` | Works out cost per user per month from real prompt sizes. `--batch` for the Batch API discount. |
 
-### `tests/` — 52 automatic tests (`python -m pytest -q`)
+### `tests/` — 65 automatic tests (`python -m pytest -q`)
 
 | File | What it checks |
 |---|---|
@@ -135,6 +136,7 @@ the safety rules still hold.
 | `test_llm_extractor.py` | The Gemini part with **fake** models: broken JSON, retries, 429 waits, daily quota, model not found, key never printed. |
 | `test_mixed_run.py` | Replays the first real Gemini run (real answers, then quota errors). Checks one memory per fact. |
 | `test_run2_fixes.py` | Replays the second real Gemini run's mistakes (city inside job, child name). |
+| `test_embeddings.py` | The local-model wiring with a **fake** model: food paraphrases, pollen, fallback, old databases, speed. |
 | `test_eval_sets.py` | Held-out set must pass fully. Unseen set: privacy checks must always pass. |
 
 ### Other folders
@@ -150,7 +152,9 @@ the safety rules still hold.
 
 **Choices**
 - **AI suggests, code decides.** Safety never depends on the model being right.
-- **No AI when picking memories.** That keeps it fast (about 1 ms) and cheap.
+- **No AI service when picking memories.** A small local model only: about 10 ms, free, nothing sent out.
+- **Model for the question, rule for the risk.** The model spots food questions. A code rule says
+  which facts matter for food, because the model could not tell shellfish from pollen allergy.
 - **One AI call per finished chat.** Cheap, and it doesn't slow the reply.
 - **Standard slots** (`home_city`, `diet`...). Updates replace old facts.
 - **No raw chats saved.** Forget really means gone.
@@ -160,13 +164,17 @@ the safety rules still hold.
 - The offline rules are weak on new wording: **5/13** on the unseen set. All privacy checks pass, but they learn little. The Gemini version is the real one.
 - Gemini runs scored **20/23**, then **21/23**. The last fixes are tested with Gemini's real
   answers, but not re-run live yet.
-- The topic matching is a hand-made word map, not embeddings. It misses some paraphrases.
+- The local model helps only partly. On new sentences it found 5 of 8 food questions and flagged
+  0 of 10 others. Other topics still use the hand-made word map.
+- Thresholds come from a small hand-written sample. "what should I order?" was added as an example.
+- Cost of the model: about 65 MB download, about 1.5 s to load once.
+- A non-food allergy not on the list (for example "perfume") would still show on food questions.
 - "forget that" with no object means the last memory shown in this chat. It's simple but can be blunt.
 - There's no login or encryption. A real product would add both.
 - On cost, the newer Gemini model is $0.028 per user per month on the normal API, which is over budget. Batch brings it to $0.014.
 
 **What I'd do next**
-1. Use embeddings for better matching.
+1. Choose the model thresholds on a larger labelled set, or try a better model.
 2. Show a "Memory updated" note in the chat, so the user always sees what was saved.
 3. Skip the AI call for chats with nothing to learn, to save cost.
 4. Make a bigger unseen test set and track the score over time.
@@ -180,7 +188,8 @@ the safety rules still hold.
 cd "C:\Users\Dharsh\harmony-memory\harmony-memory"
 python --version                      # needs 3.11 or newer
 pip install pytest                    # only needed for the tests
-python -m pytest -q                   # expect: 52 passed
+pip install fastembed                 # optional: local model, ~65 MB on first run
+python -m pytest -q                   # expect: 65 passed
 Remove-Item demo.db -ErrorAction SilentlyContinue
 python cli.py --db demo.db replay -q  # build the demo database (offline, 1 second)
 ```
@@ -215,7 +224,7 @@ python cli.py --db demo.db --today 2026-11-26 context u2 "help me write a birthd
 **Expect:** the first shows kilometres + diabetes + half marathon. The second shows **only**
 kilometres.
 **Say:** "Units are always used. Diabetes only appears when the topic is food or running.
-This takes about 1 ms, with no AI call."
+This takes about 10 ms, with no call to any AI service."
 
 ### Step 4 — See and delete (1 min) — the web page
 ```powershell
@@ -263,7 +272,7 @@ run the offline version (Step 2). You can also show the earlier Gemini output in
 python -m pytest -q
 python scripts/eval.py --data data/unseen.jsonl --expected data/unseen_expected.json
 ```
-**Say:** "52 tests pass. On chats I never tuned on, the offline rules score 5 out of 13. Every
+**Say:** "65 tests pass. On chats I never tuned on, the offline rules score 5 out of 13. Every
 privacy check passes, but they don't learn new wording. That's why Gemini does the real
 learning."
 
@@ -275,7 +284,7 @@ learning."
 A: It's slow, it costs a lot, and it breaks "forget". Short saved facts are cheap and easy to delete.
 
 **Q: Why not use the AI to pick memories at the start of a chat?**
-A: It would add hundreds of milliseconds and cost money on every chat. Plain scoring takes about 1 ms.
+A: It would add hundreds of milliseconds and cost money on every chat. A small local model plus scoring takes about 10 ms.
 
 **Q: How do you stop the AI from storing sensitive things?**
 A: The AI only suggests. `policy.py` checks every suggestion in code, and it looks for
@@ -294,7 +303,7 @@ A: Never stored. Words like daughter/son are blocked. Names seen as children are
 scrambled hashes, so "picky eater named Maya" is blocked later too.
 
 **Q: Biggest weakness?**
-A: Matching is word and topic based, not embeddings. And the offline rules don't generalise.
+A: Matching by meaning is only partial: a small model, a word map and a food rule. And the offline rules don't generalise.
 
 **Q: How would you scale to a million users?**
 A: Swap SQLite for Postgres, keyed by user id. Run extraction from a queue after chats end,

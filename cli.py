@@ -16,6 +16,7 @@ import sys
 import time
 from datetime import date, datetime
 
+from memory.embeddings import get_embedder
 from memory.extractors.llm import LLMExtractor, default_fn
 from memory.extractors.rules import RuleExtractor
 from memory.retrieval import is_expired
@@ -33,7 +34,7 @@ def make_service(db: str, use_llm: bool, today: date | None = None, model: str |
         extractor = LLMExtractor(fn, sleep=sleep)
     else:
         extractor = RuleExtractor()
-    return MemoryService(MemoryStore(db), extractor, today)
+    return MemoryService(MemoryStore(db, get_embedder()), extractor, today)
 
 
 def replay(svc: MemoryService, path: str, verbose: bool = True) -> None:
@@ -115,8 +116,11 @@ def main(argv=None) -> None:
         s, _ = svc.start_conversation(a.user, "cli", "")
         print(svc.on_user_message(s, f"forget {a.what}") or "nothing matched")
     elif a.cmd == "context":
+        t0 = time.perf_counter()
         _, ctx = svc.start_conversation(a.user, "cli", a.message, mark_used=False)
+        ms = (time.perf_counter() - t0) * 1000
         print(ctx or "(no memories used)")
+        print(f"[memory step: {ms:.1f} ms]")
     elif a.cmd == "models":
         import os
         from memory.extractors.llm import gemini_models
@@ -145,8 +149,10 @@ def chat(svc: MemoryService, user: str) -> None:
         if not text:
             break
         if session is None:
+            t0 = time.perf_counter()
             session, ctx = svc.start_conversation(user, cid, text)
-            print("[memory context]\n" + (ctx or "(none)"))
+            ms = (time.perf_counter() - t0) * 1000
+            print(f"[memory context, {ms:.1f} ms]\n" + (ctx or "(none)"))
         gone = svc.on_user_message(session, text)
         if gone:
             print(f"[deleted now] {gone}")

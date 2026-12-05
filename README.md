@@ -4,6 +4,8 @@ A small memory layer that learns facts about a user from their chats, uses the r
 in the next chat, lets the user see and delete them (including "forget that" in chat), and
 updates them when things change. Pure Python 3.11+, SQLite, no required dependencies.
 
+Optional, for matching by meaning: `pip install fastembed` (see "Local embeddings" below).
+
 The plan I wrote before coding is in [PLAN.md](PLAN.md).
 
 ## Run it (2 minutes)
@@ -17,7 +19,7 @@ python cli.py --db demo.db delete u1 3       # delete by id
 python cli.py --db demo.db chat u1           # type messages; see memory context and forgets live
 python cli.py --db demo.db prune --days 180  # let unused memories fade
 python api.py --db demo.db                   # web page at http://127.0.0.1:8000 + JSON API (phone or laptop)
-python -m pytest -q                          # 52 tests
+python -m pytest -q                          # 65 tests
 python scripts/eval.py                       # score on held-out chats (add --llm for the LLM extractor)
 python scripts/cost.py                       # Finance check
 ```
@@ -61,7 +63,7 @@ chat ends         ─► extractor (LLM or rules) ─► policy guardrails ─�
 | Brief requirement | Where |
 |---|---|
 | 1. Learn what to remember | `memory/extractors/llm.py` (one call per finished chat) and `rules.py` (offline). They only *propose* operations. |
-| 2. Use relevant memories | `memory/retrieval.py`: no LLM, ~0.1 ms. Preferences (units, language, style, diet) always; everything else only if the message is on that topic, by shared words **and shared meaning** (`memory/concepts.py`: "cook tonight" finds a food memory, "widget test" finds a Flutter app). |
+| 2. Use relevant memories | `memory/retrieval.py`: no LLM; ~0.1 ms without embeddings, ~10 ms with them. Preferences (units, language, style, diet) always; everything else only if the message is on that topic, by shared words **and shared meaning** (`memory/concepts.py`: "cook tonight" finds a food memory, "widget test" finds a Flutter app). |
 | 3. See and delete, "forget that" | Web page (`web/index.html`, served by `api.py`), `cli.py list/delete/forget`, `memory/forget.py` + `service.on_user_message` (hard delete in the same call). |
 | 4. Update on change | Each memory has a stable `key` (`home_city`, `distance_unit`, ...). A new value for the key overwrites the old one. |
 
@@ -78,6 +80,41 @@ rule extractor if the model call fails. Tested with fake models in `tests/test_l
 `memory/policy.py` is plain code that runs on every extractor's output, so a model mistake
 or a user trying to inject an instruction can't get past it.
 
+## Local embeddings (optional)
+
+```bash
+pip install fastembed      # then run as before; no API calls, no key
+```
+
+**What changed.** A small model (`BAAI/bge-small-en-v1.5`) runs on your machine. Each saved
+fact gets a vector in SQLite (two new columns; old databases are upgraded on open). Only the
+fact is embedded, never the chat, and deleting a memory deletes its vector. At a new chat:
+
+- the model decides whether the message is about food, even with no listed word ("I'm hungry");
+- a memory whose text is very close to the message is included (0.68, or 0.75 if sensitive);
+- the old word and concept score still applies, and preferences are still always included.
+
+**Why it is not purely "by meaning".** Measured first: "tell me a joke" was closer to
+"Shellfish allergy" (0.53) than "what should I order?" was (0.43), and the model could not
+tell a food allergy from a pollen allergy. So which facts affect eating (diet, food allergy,
+diabetes, coeliac...) is a short rule in code, with a list of non-food allergies.
+
+**Thresholds** (all in `memory/embeddings.py`). "About food" means the message is closer to
+example food questions than to other examples by at least 0.05. At 0.0, "what should I watch
+tonight?" brought up health facts. "what should I order?" was a near tie with shopping, so it
+was added as a food example. The direct-match numbers sit above the highest unrelated score
+seen (0.65). These come from a small hand-written sample, not a benchmark.
+
+On sentences not used to set anything: **5 of 8 food messages found** (missed "ideas for my
+tiffin box", "I haven't had anything since morning", "help me stock the fridge"), and **0 of
+10 unrelated ones** flagged. The eval scores did not change.
+
+**Costs.** About 65 MB downloaded on first use (to `~/.cache/fastembed`), plus the libraries
+`fastembed` installs. About 1.5 s to load at start-up. Without the library, or if the download
+fails, one line says so and retrieval works as before. `HARMONY_EMBEDDINGS=off` turns it off.
+`sentence-transformers` (all-MiniLM-L6-v2) is used if only that is installed, but the
+thresholds were not chosen on it and it has not been run here.
+
 ## The conflicting asks: what I chose
 
 | Ask | Choice | Why |
@@ -89,8 +126,8 @@ or a user trying to inject an instruction can't get past it.
 | Product: never creepy | Contextual memories appear only when relevant; the prompt says "use quietly, don't recite". | |
 | Users: phone and laptop | Memory lives on the server keyed by `user_id` (`api.py`), not on the device. | |
 | Finance: < $0.02/user/month | With `gemini-3.1-flash-lite` ($0.25/$1.50 per 1M tokens) at 30 chats/month: $0.028 on the normal API (**over**), **$0.014 with the Batch API** (~50% off; fine because extraction runs after the chat, not during it). `python scripts/cost.py --batch`. | One call per chat, none per message. Batch, plus skipping chats with nothing to learn, keeps it under budget. |
-| Engineering: < 300 ms | Retrieval ~0.1 ms (tested with 500 memories). Extraction runs after the chat. | |
-| Founder: ship tomorrow | No infra, stdlib only, offline demo. | |
+| Engineering: < 300 ms | New chat with local embeddings: about 10 ms with a few memories, 30-50 ms with 500; ~0.1 ms without them for a few memories. The model loads once at start-up (~1.5 s), not per reply. Extraction runs after the chat. | |
+| Founder: ship tomorrow | No infra, stdlib only (embeddings optional), offline demo. | |
 
 ## What happens to the 30 sample chats
 
@@ -163,7 +200,7 @@ free-tier quota partway, so some chats used the rules. The 3 misses and what I f
 ## Honest limits and trade-offs
 
 - **The latest LLM extractor fixes have not been re-run live.** Real Gemini runs scored 20/23, then 21/23 (see above). The fixes after the second run are tested by replaying its real replies, and the unseen set has no recorded LLM score.
-- **Meaning matching is a hand-built concept map**, not embeddings. Fast and predictable, but it only knows the topics in `concepts.py`. An embedding model would cover more paraphrases.
+- **Embeddings only partly replace the hand-built lists** (see "Local embeddings"). Other topics still rely on `concepts.py`, and food facts rely on a rule in `retrieval.py`.
 - **"forget that"** = the memory most recently shown in this chat, or (if nothing stored matches) everything new from this chat. Safe but blunt.
 - Extraction happens when a chat ends; facts from the current chat aren't used until the next one.
 - No auth, encryption at rest, or audit log. Backups/replicas in production would need deletes propagated to meet "gone everywhere".
@@ -171,7 +208,7 @@ free-tier quota partway, so some chats used the rules. The 3 misses and what I f
 ## With more time
 
 1. Score the LLM extractor on both held-out sets and tune the prompt.
-2. Embedding-based retrieval, with the concept score as a fallback.
+2. A labelled set of messages to choose the embedding thresholds properly.
 3. A "memory updated" notice in the chat UI, so users always see what was saved (makes it feel less creepy).
 4. Skip extraction for chats with no memory signal (cheap classifier) to cut cost further.
 
@@ -180,7 +217,7 @@ free-tier quota partway, so some chats used the rules. The 3 misses and what I f
 ```
 memory/        schema, store (SQLite), policy, retrieval, concepts, forget, service, extractors/{llm,rules}
 cli.py api.py  demo interfaces; web/index.html is the memory page
-tests/         52 tests incl. golden replay of the dataset and both eval sets
+tests/         65 tests incl. golden replay of the dataset and both eval sets
 scripts/       cost.py, eval.py
 data/          conversations.jsonl (given), heldout.jsonl, unseen.jsonl (+ expected results)
 sessions/      coding-agent sessions (complete, unedited)

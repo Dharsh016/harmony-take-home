@@ -72,7 +72,8 @@ class MemoryService:
     # ---- 2. use memories --------------------------------------------------
     def start_conversation(self, user_id: str, conversation_id: str, first_message: str,
                            mark_used: bool = True) -> tuple[Session, str]:
-        core, rel = retrieval.select(self.store.list(user_id), first_message, self.today())
+        core, rel = retrieval.select(self.store.list(user_id), first_message, self.today(),
+                                     self.store.embedder, self.store.vectors(user_id))
         s = Session(user_id, conversation_id, shown=[m.key for m in core + rel])
         if s.shown and mark_used:
             self.store.mark_used(user_id, s.shown, self._stamp())
