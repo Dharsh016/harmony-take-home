@@ -213,3 +213,44 @@ def test_forget_by_paraphrase(replayed):
     s, _ = replayed.start_conversation("u5", "t", "hi")
     assert replayed.on_user_message(s, "please forget where I live") == ["Lives in Seattle"]
     assert replayed.store.get("u5", "home_city") is None
+
+
+# ---------- fading ------------------------------------------------------------------
+
+def test_unused_memories_fade_and_prune():
+    svc = _svc_with()
+    svc._today = date(2026, 1, 1)
+    svc.store.upsert(Memory("u", "gym", "Goes to the gym on Mondays", category="project",
+                            keywords=["gym", "workout"]), svc._stamp())
+    svc.store.upsert(Memory("u", "city", "Lives in Pune", category="profile", keywords=["near"]), svc._stamp())
+    svc.store.upsert(Memory("u", "units", "Uses km", always_on=True), svc._stamp())
+    svc._today = date(2026, 4, 1)
+    svc.store.upsert(Memory("u", "gym2", "Swims on Fridays", category="project",
+                            keywords=["gym", "workout"]), svc._stamp())
+    # fresher memory ranks first on the same topic
+    _, rel = __import__("memory.retrieval", fromlist=["x"]).select(svc.store.list("u"), "gym workout plan", svc.today())
+    assert [m.key for m in rel][:2] == ["gym2", "gym"]
+    # using a memory keeps it alive
+    svc._today = date(2026, 6, 1)
+    svc.start_conversation("u", "c", "workout plan at the gym")
+    svc._today = date(2026, 8, 1)
+    assert svc.prune("u", max_idle_days=150) == []  # used in June: still fresh
+    svc._today = date(2027, 1, 1)
+    gone = svc.prune("u", max_idle_days=150)
+    assert set(gone) == {"Goes to the gym on Mondays", "Swims on Fridays"}
+    assert {m.key for m in svc.store.list("u")} == {"city", "units"}  # profile lasts 3x, prefs stay
+
+
+def test_preview_does_not_count_as_use():
+    svc = _svc_with(Memory("u", "city", "Lives in Pune", keywords=["near"]))
+    svc.start_conversation("u", "c", "anything near me?", mark_used=False)
+    assert svc.store.get("u", "city").use_count == 0
+    svc.start_conversation("u", "c", "anything near me?")
+    assert svc.store.get("u", "city").use_count == 1
+
+
+def test_meaning_based_retrieval_without_shared_words():
+    svc = _svc_with(Memory("u", "app", "Building a Flutter app for a startup", keywords=["flutter", "app"]),
+                    Memory("u", "novel", "Writing a novel", keywords=["novel", "chapter"]))
+    _, ctx = svc.start_conversation("u", "c", "how do I write a widget test?")
+    assert "Flutter" in ctx and "novel" not in ctx

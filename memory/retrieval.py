@@ -16,13 +16,16 @@ from datetime import date, datetime
 
 from .concepts import concepts
 from .schema import Memory
-from .text import tokens
+from .text import stem, tokens
 
 MAX_CONTEXTUAL = 5
 WORD_WEIGHT = 1.0
 CONCEPT_WEIGHT = 0.6
 MIN_SCORE = 0.6  # at least one shared concept or one shared word
 HALF_LIFE_DAYS = 90
+# Everyday verbs/words that say nothing about topic ("write a widget test" is not about a novel)
+GENERIC = {stem(w) for w in """write writing make help plan give use using need know good new best time
+day week today tonight idea ideas thing things way start get try want tell show work""".split()}
 
 
 def is_expired(m: Memory, today: date) -> bool:
@@ -43,10 +46,10 @@ def freshness(m: Memory, today: date) -> float:
 
 def score(m: Memory, msg_tokens: set[str], msg_concepts: set[str]) -> float:
     have = tokens(" ".join(m.keywords)) | tokens(m.text) | tokens(m.key.replace("_", " "))
-    word = len(have & msg_tokens)
+    word = len((have & msg_tokens) - GENERIC)
     if m.sensitive and word == 0:
         return 0.0  # sensitive facts need a direct topic hit, never a loose concept match
-    concept = len(concepts(have) & msg_concepts)
+    concept = len(concepts(have - GENERIC) & msg_concepts)
     return WORD_WEIGHT * word + CONCEPT_WEIGHT * concept
 
 
@@ -55,7 +58,7 @@ def select(memories: list[Memory], message: str, today: date) -> tuple[list[Memo
     live = [m for m in memories if not is_expired(m, today)]
     core = [m for m in live if m.always_on and not m.sensitive]
     msg_t = tokens(message)
-    msg_c = concepts(msg_t)
+    msg_c = concepts(msg_t - GENERIC)
     scored = []
     for m in live:
         if m in core:

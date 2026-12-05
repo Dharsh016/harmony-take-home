@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What the assistant remembers</title>
+<style>
+  :root { --fg:#1d1d1f; --muted:#6e6e73; --line:#e5e5ea; --accent:#3a5bd9; --warn:#b3261e; --bg:#fafafa; }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; color: var(--fg); background: var(--bg);
+         margin: 0; padding: 24px 16px; }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 20px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  input { flex: 1; min-width: 160px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+  button { padding: 9px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.danger { color: var(--warn); }
+  ul { list-style: none; padding: 0; margin: 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+  li { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--line); }
+  li:first-child { border-top: 0; }
+  li .text { flex: 1; }
+  li .meta { color: var(--muted); font-size: 12px; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: #eef1fb; color: var(--accent); margin-right: 4px; }
+  .tag.sensitive { background: #fdecea; color: var(--warn); }
+  .empty { padding: 16px; color: var(--muted); }
+  h2 { font-size: 16px; margin: 28px 0 8px; }
+  pre { white-space: pre-wrap; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 0; min-height: 44px; }
+  #status { color: var(--muted); min-height: 1.5em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>What the assistant remembers</h1>
+  <p class="sub">Same list on every device. Deleting is immediate and permanent.</p>
+
+  <div class="row">
+    <input id="user" placeholder="user id, e.g. u1" value="u1">
+    <button class="primary" onclick="load()">Show</button>
+    <button class="danger" onclick="wipe()">Delete all</button>
+  </div>
+  <div id="status"></div>
+  <ul id="list"><li class="empty">Loading…</li></ul>
+
+  <h2>Forget by saying it</h2>
+  <div class="row">
+    <input id="forget" placeholder="e.g. where I live, my job search">
+    <button onclick="forget()">Forget</button>
+  </div>
+
+  <h2>Preview: what a new chat would be given</h2>
+  <div class="row">
+    <input id="msg" placeholder="first message, e.g. what should I cook tonight?">
+    <button onclick="preview()">Preview</button>
+  </div>
+  <pre id="ctx"></pre>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const user = () => encodeURIComponent($("user").value.trim());
+const say = t => $("status").textContent = t;
+
+async function load() {
+  const r = await fetch(`/users/${user()}/memories`);
+  const mems = await r.json();
+  const ul = $("list");
+  ul.innerHTML = "";
+  if (!mems.length) { ul.innerHTML = '<li class="empty">Nothing remembered.</li>'; return; }
+  for (const m of mems) {
+    const li = document.createElement("li");
+    const tags = [m.always_on ? '<span class="tag">every chat</span>' : '<span class="tag">when relevant</span>',
+                  m.sensitive ? '<span class="tag sensitive">sensitive</span>' : '',
+                  m.expires_at ? `<span class="tag">until ${m.expires_at}</span>` : ''].join("");
+    const used = m.last_used_at ? `last used ${m.last_used_at.slice(0, 10)}` : "not used yet";
+    li.innerHTML = `<div class="text"></div><button class="danger">Delete</button>`;
+    li.querySelector(".text").innerHTML = `<div></div><div class="meta">${tags} ${used}</div>`;
+    li.querySelector(".text > div").textContent = m.text;   // user text: never as HTML
+    li.querySelector("button").onclick = async () => {
+      await fetch(`/users/${user()}/memories/${m.id}`, { method: "DELETE" });
+      say(`Deleted: ${m.text}`); load();
+    };
+    ul.appendChild(li);
+  }
+}
+async function wipe() {
+  if (!$("user").value.trim() || !confirm("Delete everything remembered about this user?")) return;
+  const r = await (await fetch(`/users/${user()}/memories`, { method: "DELETE" })).json();
+  say(`Deleted ${r.deleted} memories.`); load();
+}
+async function forget() {
+  const r = await (await fetch(`/users/${user()}/forget`, { method: "POST",
+    body: JSON.stringify({ what: $("forget").value }) })).json();
+  say(r.deleted.length ? `Forgot: ${r.deleted.join("; ")}` : "Nothing matched."); load();
+}
+async function preview() {
+  const r = await (await fetch(`/users/${user()}/context`, { method: "POST",
+    body: JSON.stringify({ message: $("msg").value }) })).json();
+  $("ctx").textContent = r.context || "(no memories used)";
+  load();
+}
+load();
+</script>
+</body>
+</html>

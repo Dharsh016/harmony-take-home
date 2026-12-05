@@ -45,21 +45,24 @@ class MemoryService:
         return f"{self._today.isoformat()}T12:00:00+00:00" if self._today else None
 
     # ---- 2. use memories --------------------------------------------------
-    def start_conversation(self, user_id: str, conversation_id: str, first_message: str) -> tuple[Session, str]:
+    def start_conversation(self, user_id: str, conversation_id: str, first_message: str,
+                           mark_used: bool = True) -> tuple[Session, str]:
         core, rel = retrieval.select(self.store.list(user_id), first_message, self.today())
         s = Session(user_id, conversation_id, shown=[m.key for m in core + rel])
-        if s.shown:
+        if s.shown and mark_used:
             self.store.mark_used(user_id, s.shown, self._stamp())
         return s, retrieval.render(core, rel)
 
     # ---- fading -------------------------------------------------------------
     def prune(self, user_id: str, max_idle_days: int = 180) -> list[str]:
         """Delete memories that expired or haven't been used for max_idle_days.
-        How-to-answer preferences (always_on) are kept: they are used in every chat."""
+        How-to-answer preferences (always_on) are kept: they are used in every chat.
+        Stable profile facts (city, job, retired) get three times as long."""
         today, gone = self.today(), []
         for m in self.store.list(user_id):
             idle = retrieval.last_active(m)
-            stale = (not m.always_on and idle is not None and (today - idle).days > max_idle_days)
+            limit = max_idle_days * (3 if m.category == "profile" else 1)
+            stale = (not m.always_on and idle is not None and (today - idle).days > limit)
             if retrieval.is_expired(m, today) or stale:
                 self.store.delete(user_id, m.key)
                 gone.append(m.text)

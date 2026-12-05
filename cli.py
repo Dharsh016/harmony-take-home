@@ -6,6 +6,7 @@
   python cli.py forget u1 "what I told you about my job search"
   python cli.py context u1 "plan meals for this week"   what a new chat would get
   python cli.py chat u1                             type messages; shows memory context and forgets
+  python cli.py prune u1 --days 180                 let unused memories fade (delete stale/expired)
 """
 from __future__ import annotations
 
@@ -84,6 +85,7 @@ def main(argv=None) -> None:
     f = sub.add_parser("forget"); f.add_argument("user"); f.add_argument("what")
     c = sub.add_parser("context"); c.add_argument("user"); c.add_argument("message")
     sub.add_parser("chat").add_argument("user")
+    pr = sub.add_parser("prune"); pr.add_argument("user", nargs="?"); pr.add_argument("--days", type=int, default=180)
     a = p.parse_args(argv)
 
     today = date.fromisoformat(a.today) if a.today else None
@@ -104,8 +106,12 @@ def main(argv=None) -> None:
         s, _ = svc.start_conversation(a.user, "cli", "")
         print(svc.on_user_message(s, f"forget {a.what}") or "nothing matched")
     elif a.cmd == "context":
-        _, ctx = svc.start_conversation(a.user, "cli", a.message)
+        _, ctx = svc.start_conversation(a.user, "cli", a.message, mark_used=False)
         print(ctx or "(no memories used)")
+    elif a.cmd == "prune":
+        for u in ([a.user] if a.user else svc.store.users()):
+            for t in svc.prune(u, a.days):
+                print(f"{u}: faded out: {t}")
     elif a.cmd == "chat":
         chat(svc, a.user)
 

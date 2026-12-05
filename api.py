@@ -2,11 +2,13 @@
 
   python api.py --db memories.db --port 8000
 
+  GET    /                               web page: view, delete, forget, preview
   GET    /users/u1/memories              list
   DELETE /users/u1/memories/<id>         delete one
   DELETE /users/u1/memories              delete all
   POST   /users/u1/context   {"message": "..."}            -> {"context": "..."}
   POST   /users/u1/forget    {"what": "my job search"}     -> {"deleted": [...]}
+  POST   /users/u1/prune     {"max_idle_days": 180}        -> {"deleted": [...]}
 
 No auth here; in production this sits behind the app's normal user auth.
 """
@@ -17,10 +19,12 @@ import json
 import re
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from cli import make_service
 
 svc = None
+PAGE = Path(__file__).parent / "web" / "index.html"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -37,6 +41,13 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n) or b"{}")
 
     def do_GET(self):
+        if self.path in ("/", "/index.html"):
+            data = PAGE.read_bytes()
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
         m = re.fullmatch(r"/users/([\w-]+)/memories", self.path)
         if not m:
             return self._send(404, {"error": "not found"})
@@ -52,13 +63,15 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"deleted": svc.store.delete_all(m.group(1))})
 
     def do_POST(self):
-        m = re.fullmatch(r"/users/([\w-]+)/(context|forget)", self.path)
+        m = re.fullmatch(r"/users/([\w-]+)/(context|forget|prune)", self.path)
         if not m:
             return self._send(404, {"error": "not found"})
         user, action, body = m.group(1), m.group(2), self._body()
-        if action == "context":
-            _, ctx = svc.start_conversation(user, "api", body.get("message", ""))
+        if action == "context":  # preview only: doesn't count as "used" for fading
+            _, ctx = svc.start_conversation(user, "api", body.get("message", ""), mark_used=False)
             return self._send(200, {"context": ctx})
+        if action == "prune":
+            return self._send(200, {"deleted": svc.prune(user, int(body.get("max_idle_days", 180)))})
         s, _ = svc.start_conversation(user, "api", "")
         self._send(200, {"deleted": svc.on_user_message(s, f"forget {body.get('what', '')}")})
 
