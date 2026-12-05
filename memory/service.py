@@ -7,13 +7,13 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 
 from . import keys, policy, retrieval
 from .forget import THAT, match, parse_forget
-from .extractors.rules import OPT_OUT
-from .schema import Conversation, Memory
+from .extractors.rules import NOT_OWNER, OPT_OUT
+from .schema import Conversation, ExtractionResult, Memory
 from .store import MemoryStore
 
 
@@ -48,6 +48,7 @@ class Session:
     shown: list[str] = field(default_factory=list)  # keys put in context this chat
     opt_out: bool = False
     forgot_unsaved: bool = False  # "forget that" about something not stored yet
+    forgot: bool = False  # any forget request in this chat
 
 
 @dataclass
@@ -57,7 +58,8 @@ class ApplyLog:
 
 
 class MemoryService:
-    def __init__(self, store: MemoryStore, extractor, today: date | None = None):
+    def __init__(self, store: MemoryStore, extractor, today: date | None = None, batch: bool = False):
+        self.batch = batch  # True: queue finished chats for batch.flush() instead of extracting now
         self.store = store
         self.extractor = extractor
         self._today = today
@@ -103,6 +105,8 @@ class MemoryService:
         target = parse_forget(message)
         if not target:
             return []
+        s.forgot = True
+        self.store.discard_pending(s.user_id)  # first, so a finishing batch can't re-add it
         mems = self.store.list(s.user_id)
         if target == THAT:
             hits = [m for m in mems if m.key in s.shown[-1:]]
@@ -124,9 +128,29 @@ class MemoryService:
                 self.store.rename_key(user_id, m.key, k)
 
     def end_conversation(self, conv: Conversation, session: Session | None = None) -> ApplyLog:
+        if self.batch:
+            return self._queue(conv, session)
         self.migrate_keys(conv.user_id)
         existing = self.store.list(conv.user_id)
-        result = self.extractor.extract(conv, existing)
+        return self.apply(conv, self.extractor.extract(conv, existing), existing, session)
+
+    def _queue(self, conv: Conversation, session: Session | None) -> ApplyLog:
+        """Batch mode. Chats we must not learn from are never stored or sent."""
+        said = "\n".join(m.content for m in conv.messages if m.role == "user")
+        if (session and (session.opt_out or session.forgot)) or OPT_OUT.search(said) \
+                or NOT_OWNER.search(said) or any(m.role == "user" and parse_forget(m.content)
+                                                 for m in conv.messages):
+            return ApplyLog(rejected=["chat not queued: opt-out, forget request or not the account owner"])
+        names = child_names(conv)  # block now, even if this chat is later thrown away
+        if names:
+            self.store.block_names(conv.user_id, names)
+        self.store.queue_chat(conv.user_id, conv.conversation_id, conv.started_at,
+                              [asdict(m) for m in conv.messages])
+        return ApplyLog(applied=["queued for the next batch"])
+
+    def apply(self, conv: Conversation, result: ExtractionResult, existing: list[Memory],
+              session: Session | None = None) -> ApplyLog:
+        """Turn proposed operations into stored memories (immediate and batch mode)."""
         for op in result.ops:
             keys.canonicalise(op, existing)  # one fact = one slot, whoever extracted it
         # Children: remember (hashed) names the chat ties to a child, and block any memory using them.

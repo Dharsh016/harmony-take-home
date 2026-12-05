@@ -366,8 +366,6 @@ class LLMExtractor:
         raise RuntimeError("unreachable")
 
     def extract(self, conv: Conversation, existing: list[Memory]) -> ExtractionResult:
-        from ..forget import match
-        from .rules import NOT_OWNER, OPT_OUT
         if self.disabled:
             self.fallbacks += 1
             return self.fallback.extract(conv, existing)
@@ -383,6 +381,12 @@ class LLMExtractor:
             self.fallbacks += 1
             return self.fallback.extract(conv, existing)
         self.last_error = None
+        return self.interpret(data, conv, existing)
+
+    def interpret(self, data: dict, conv: Conversation, existing: list[Memory]) -> ExtractionResult:
+        """Validate a parsed model reply and add the code-side checks."""
+        from ..forget import match
+        from .rules import NOT_OWNER, OPT_OUT
         keys = {m.key for m in existing}
         ops: list[MemoryOp] = []
         for raw in data.get("ops", []) or []:

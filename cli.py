@@ -7,6 +7,8 @@
   python cli.py context u1 "plan meals for this week"   what a new chat would get
   python cli.py chat u1                             type messages; shows memory context and forgets
   python cli.py prune u1 --days 180                 let unused memories fade (delete stale/expired)
+  python cli.py --batch replay                      queue finished chats instead of extracting now
+  python cli.py flush [--every 3600]                send queued chats / apply finished batches
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import sys
 import time
 from datetime import date, datetime
 
+from memory.batch import GeminiBatchClient, flush
 from memory.embeddings import get_embedder
 from memory.extractors.llm import LLMExtractor, default_fn
 from memory.extractors.rules import RuleExtractor
@@ -26,7 +29,7 @@ from memory.store import MemoryStore
 
 
 def make_service(db: str, use_llm: bool, today: date | None = None, model: str | None = None,
-                 sleep: float = 0.0) -> MemoryService:
+                 sleep: float = 0.0, batch: bool = False) -> MemoryService:
     if use_llm:
         fn = default_fn(model)
         if not fn:
@@ -34,7 +37,7 @@ def make_service(db: str, use_llm: bool, today: date | None = None, model: str |
         extractor = LLMExtractor(fn, sleep=sleep)
     else:
         extractor = RuleExtractor()
-    return MemoryService(MemoryStore(db, get_embedder()), extractor, today)
+    return MemoryService(MemoryStore(db, get_embedder()), extractor, today, batch)
 
 
 def replay(svc: MemoryService, path: str, verbose: bool = True) -> None:
@@ -77,6 +80,8 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--db", default="memories.db")
     p.add_argument("--llm", action="store_true", help="use the LLM extractor")
+    p.add_argument("--batch", action="store_true",
+                   help="queue finished chats for the Gemini Batch API (run `flush` on a schedule)")
     p.add_argument("--model", help="LLM model id, e.g. gemini-3.1-flash-lite (default: auto)")
     p.add_argument("--sleep", type=float, default=0.0,
                    help="seconds between LLM calls (free Gemini tier: try 4.5 for ~13 calls/min)")
@@ -90,12 +95,14 @@ def main(argv=None) -> None:
     f = sub.add_parser("forget"); f.add_argument("user"); f.add_argument("what")
     c = sub.add_parser("context"); c.add_argument("user"); c.add_argument("message")
     sub.add_parser("chat").add_argument("user")
+    fl = sub.add_parser("flush", help="batch mode: apply finished jobs, send waiting chats")
+    fl.add_argument("--every", type=float, help="keep running, once every N seconds (3600 = hourly)")
     sub.add_parser("models", help="list Gemini models your key can use")
     pr = sub.add_parser("prune"); pr.add_argument("user", nargs="?"); pr.add_argument("--days", type=int, default=180)
     a = p.parse_args(argv)
 
     today = date.fromisoformat(a.today) if a.today else None
-    svc = make_service(a.db, a.llm, today, a.model, a.sleep)
+    svc = make_service(a.db, a.llm, today, a.model, a.sleep, a.batch)
     if a.cmd == "replay":
         replay(svc, a.path, verbose=not a.q)
         ex = svc.extractor
@@ -133,6 +140,19 @@ def main(argv=None) -> None:
                 print(f"{u}: faded out: {t}")
     elif a.cmd == "chat":
         chat(svc, a.user)
+    elif a.cmd == "flush":
+        import os
+        if not os.environ.get("GEMINI_API_KEY"):
+            sys.exit("Set GEMINI_API_KEY first")
+        client = GeminiBatchClient(a.model)
+        while True:
+            try:
+                print(flush(svc, client))
+            except Exception as e:
+                print(f"[memory] flush failed, chats stay queued: {e}", file=sys.stderr)
+            if not a.every:
+                break
+            time.sleep(a.every)
 
 
 def chat(svc: MemoryService, user: str) -> None:

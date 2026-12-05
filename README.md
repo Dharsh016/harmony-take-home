@@ -19,9 +19,11 @@ python cli.py --db demo.db delete u1 3       # delete by id
 python cli.py --db demo.db chat u1           # type messages; see memory context and forgets live
 python cli.py --db demo.db prune --days 180  # let unused memories fade
 python api.py --db demo.db                   # web page at http://127.0.0.1:8000 + JSON API (phone or laptop)
-python -m pytest -q                          # 65 tests
+python -m pytest -q                          # 80 tests
 python scripts/eval.py                       # score on held-out chats (add --llm for the LLM extractor)
-python scripts/cost.py                       # Finance check
+python scripts/cost.py                       # Finance check (immediate and batch)
+python cli.py --batch replay                 # batch mode: queue finished chats
+python cli.py flush --every 3600             # hourly: send queued chats, apply results (needs GEMINI_API_KEY)
 ```
 
 By default it uses an **offline rule extractor**, so everything runs with no API key.
@@ -122,12 +124,33 @@ thresholds were not chosen on it and it has not been run here.
 | Product: "remember everything, forever" | No. Durable, useful facts only; time-bound facts expire (exam, wedding, deadline). | "Everything forever" is what makes memory creepy and costly, and it clashes with Legal. |
 | Legal: no health, money, religion, children | Default **on**. Children: never stored. | Lowest risk default. |
 | Users: "use my diabetes" | Allowed **only if the user explicitly asks** ("please remember this"). Stored flagged sensitive, never always-on, only shown when the topic matches. Updates to it keep the consent. | Users' own explicit opt-in is the fair middle between Legal and Users. |
-| Users: forget = gone everywhere, at once | Hard delete from one server-side store, before the reply. We **don't keep transcripts**, so nothing else holds the fact. A tombstone keeps only the key, to stop re-learning from the same chat. "forget that" about something not saved yet blocks learning from that chat. | |
+| Users: forget = gone everywhere, at once | Hard delete from one server-side store, before the reply. In immediate mode we **don't keep transcripts**, so nothing else holds the fact (batch mode differs: see below). A tombstone keeps only the key, to stop re-learning from the same chat. "forget that" about something not saved yet blocks learning from that chat. | |
 | Product: never creepy | Contextual memories appear only when relevant; the prompt says "use quietly, don't recite". | |
 | Users: phone and laptop | Memory lives on the server keyed by `user_id` (`api.py`), not on the device. | |
-| Finance: < $0.02/user/month | With `gemini-3.1-flash-lite` ($0.25/$1.50 per 1M tokens) at 30 chats/month: $0.028 on the normal API (**over**), **$0.014 with the Batch API** (~50% off; fine because extraction runs after the chat, not during it). `python scripts/cost.py --batch`. | One call per chat, none per message. Batch, plus skipping chats with nothing to learn, keeps it under budget. |
+| Finance: < $0.02/user/month | With `gemini-3.1-flash-lite` ($0.25/$1.50 per 1M tokens) at 30 chats/month: $0.028 in immediate mode (**over**), **$0.014 in batch mode** (half price; fine because extraction runs after the chat). `python scripts/cost.py`. | One call per chat, none per message. Only batch mode is under budget, up to about 42 chats per user per month. |
 | Engineering: < 300 ms | New chat with local embeddings: about 10 ms with a few memories, 30-50 ms with 500; ~0.1 ms without them for a few memories. The model loads once at start-up (~1.5 s), not per reply. Extraction runs after the chat. | |
 | Founder: ship tomorrow | No infra, stdlib only (embeddings optional), offline demo. | |
+
+## Batch mode (for the Finance limit)
+
+Immediate mode (default) calls the model when a chat ends. Batch mode (`--batch`) queues the
+chat; `flush`, run hourly, sends the queue through the Gemini Batch API and applies what has
+come back. Results can take up to 24 hours (Google's target), so new facts arrive later.
+
+- **Forget never waits.** It deletes at once and throws away **all** of that user's queued and
+  in-flight chats, so a late result has nowhere to land. Deleting in the web page or CLI does the
+  same. This is blunt: other facts in those chats are lost. Matching only the chats that mention
+  the forgotten fact would miss rewordings.
+- **A chat containing a forget, an opt-out or another person typing is never queued** or sent.
+- **Privacy cost:** a queued chat is stored (as text) until its result is applied, at most 48
+  hours *if `flush` keeps running*. Once sent, Google holds a copy until the job finishes and we
+  delete it; a forget cannot pull one chat out of a running job. Google's own retention rules
+  still apply. So "gone everywhere, straight away" is true of our memory, not of that copy.
+- One chat per user per job, so each sees the result of the one before. A busy user's queue can
+  therefore take several rounds.
+- Not yet run against the real Batch API; tested with a fake client (`tests/test_batch.py`).
+- Don't judge it with `--batch replay` alone: with no `flush` in between, one late forget drops
+  that user's whole queued history.
 
 ## What happens to the 30 sample chats
 
@@ -205,6 +228,13 @@ free-tier quota partway, so some chats used the rules. The 3 misses and what I f
 - Extraction happens when a chat ends; facts from the current chat aren't used until the next one.
 - No auth, encryption at rest, or audit log. Backups/replicas in production would need deletes propagated to meet "gone everywhere".
 
+## Next steps
+
+- **A bigger, independent eval set (B):** labelled chats written by someone who has not seen the
+  rules or prompts, large enough to compare changes and to choose the embedding thresholds.
+- **API auth and encryption at rest (D):** today anyone who can reach `api.py` can read or delete
+  any user's memories, and the database (including queued chats) is plain text on disk.
+
 ## With more time
 
 1. Score the LLM extractor on both held-out sets and tune the prompt.
@@ -215,9 +245,9 @@ free-tier quota partway, so some chats used the rules. The 3 misses and what I f
 ## Layout
 
 ```
-memory/        schema, store (SQLite), policy, retrieval, concepts, forget, service, extractors/{llm,rules}
+memory/        schema, store (SQLite), policy, retrieval, concepts, forget, service, batch, extractors/{llm,rules}
 cli.py api.py  demo interfaces; web/index.html is the memory page
-tests/         65 tests incl. golden replay of the dataset and both eval sets
+tests/         80 tests incl. golden replay of the dataset and both eval sets
 scripts/       cost.py, eval.py
 data/          conversations.jsonl (given), heldout.jsonl, unseen.jsonl (+ expected results)
 sessions/      coding-agent sessions (complete, unedited)

@@ -29,10 +29,10 @@ Different people asked for different things. Some clash. I had to choose.
 | Product | Remember everything, forever | **No.** Only useful, lasting facts. Dated facts (exam, wedding) expire. Unused memories fade. | "Everything forever" is creepy, costs more, and clashes with Legal. |
 | Legal | Never store health, money, religion, children | **Yes by default.** Children: never. | Safest default. |
 | Users | "Remember my diabetes" | Allowed **only if the user clearly asks** ("please remember this"). Marked sensitive. Shown only when the topic fits. | A fair middle between Legal and Users. |
-| Users | "Forget" means gone everywhere, now | Deleted from the one database **before** the reply. Raw chats are never saved. | Nothing else holds a copy. |
+| Users | "Forget" means gone everywhere, now | Deleted from the one database **before** the reply. Immediate mode never saves raw chats. Batch mode holds waiting chats, and a forget throws them away. | In batch mode, Google may still hold a sent copy until the job ends. |
 | Product | Never creepy | Memories show up only when the topic matches. The assistant is told not to recite them. | No "out of nowhere" moments. |
 | Users | Works on phone and laptop | Memory lives on the server, by user id, not on the device. | Same memories on every device. |
-| Finance | Under $0.02 per user per month | One cheap AI call per **finished chat**, not per message. Batch API brings it to ~$0.014. | `scripts/cost.py` shows the maths. |
+| Finance | Under $0.02 per user per month | One cheap AI call per **finished chat**, not per message. Batch mode (built) brings it to ~$0.014. | `scripts/cost.py` shows the maths. |
 | Engineering | Add under 300 ms | Picking memories uses no AI. It is a database read, a small local model and simple scoring: about 10 ms. Learning happens after the chat. | Well under the limit. |
 | Founder | Ship tomorrow | Plain Python, SQLite. The local model is an optional install. Works offline with no API key. | Fast to run anywhere. |
 
@@ -109,6 +109,7 @@ the safety rules still hold.
 | `keys.py` | Standard slot names (`home_city`, `diet`, `reply_language`...). Maps the AI's names (`bakery_hours`) to the standard one (`business_hours`). One fact = one memory. | Runs before `policy.py`. |
 | `retrieval.py` | Picks which memories go into a new chat. Always-on preferences, plus on-topic ones. Sensitive ones need a direct match. Expired ones skipped. Fresh ones ranked higher. | Called by `service.start_conversation`. |
 | `embeddings.py` | Optional small model on your own machine (`pip install fastembed`). Spots food questions by meaning ("I'm hungry"). Thresholds live here. | Used by `store.py` and `retrieval.py`. |
+| `batch.py` | Optional: queue finished chats and send them together at half price (`cli.py flush`). | Used by `cli.py`. |
 | `concepts.py` | A small topic map ("cook", "dinner", "recipe" → food). Lets "what should I cook?" find a diet memory with no shared word. | Used by `retrieval.py`. |
 | `forget.py` | Understands "forget that", "forget what I told you about X", "don't store that", and finds the matching memories. | Used by `service.on_user_message` and `rules.py`. |
 | `text.py` | Small helpers: split text into words, simple stemming (lives → liv), read dates like "12 December". | Used everywhere. |
@@ -126,9 +127,9 @@ the safety rules still hold.
 | File | What it does |
 |---|---|
 | `eval.py` | Runs a set of chats and checks the expected results. Prints PASS/FAIL and a score. `--llm` uses Gemini. `-v` shows each chat. |
-| `cost.py` | Works out cost per user per month from real prompt sizes. `--batch` for the Batch API discount. |
+| `cost.py` | Works out cost per user per month from real prompt sizes. Shows both immediate and batch mode. |
 
-### `tests/` — 65 automatic tests (`python -m pytest -q`)
+### `tests/` — 80 automatic tests (`python -m pytest -q`)
 
 | File | What it checks |
 |---|---|
@@ -137,6 +138,7 @@ the safety rules still hold.
 | `test_mixed_run.py` | Replays the first real Gemini run (real answers, then quota errors). Checks one memory per fact. |
 | `test_run2_fixes.py` | Replays the second real Gemini run's mistakes (city inside job, child name). |
 | `test_embeddings.py` | The local-model wiring with a **fake** model: food paraphrases, pollen, fallback, old databases, speed. |
+| `test_batch.py` | Batch mode with a **fake** batch service, including forget before the batch finishes. |
 | `test_eval_sets.py` | Held-out set must pass fully. Unseen set: privacy checks must always pass. |
 
 ### Other folders
@@ -157,7 +159,7 @@ the safety rules still hold.
   which facts matter for food, because the model could not tell shellfish from pollen allergy.
 - **One AI call per finished chat.** Cheap, and it doesn't slow the reply.
 - **Standard slots** (`home_city`, `diet`...). Updates replace old facts.
-- **No raw chats saved.** Forget really means gone.
+- **No raw chats saved in immediate mode.** Batch mode holds them only until processed.
 - **Hard delete.** Not "hidden", really deleted.
 
 **Honest limits (say these yourself, it looks good)**
@@ -171,7 +173,9 @@ the safety rules still hold.
 - A non-food allergy not on the list (for example "perfume") would still show on food questions.
 - "forget that" with no object means the last memory shown in this chat. It's simple but can be blunt.
 - There's no login or encryption. A real product would add both.
-- On cost, the newer Gemini model is $0.028 per user per month on the normal API, which is over budget. Batch brings it to $0.014.
+- On cost, the newer Gemini model is $0.028 per user per month on the normal API, which is over budget. Batch mode brings it to $0.014. The price of that: chats wait on disk until
+  processed, facts arrive later, and a forget throws away all of that user's waiting chats.
+  Not yet run against the real Batch API.
 
 **What I'd do next**
 1. Choose the model thresholds on a larger labelled set, or try a better model.
@@ -189,7 +193,7 @@ cd "C:\Users\Dharsh\harmony-memory\harmony-memory"
 python --version                      # needs 3.11 or newer
 pip install pytest                    # only needed for the tests
 pip install fastembed                 # optional: local model, ~65 MB on first run
-python -m pytest -q                   # expect: 65 passed
+python -m pytest -q                   # expect: 80 passed
 Remove-Item demo.db -ErrorAction SilentlyContinue
 python cli.py --db demo.db replay -q  # build the demo database (offline, 1 second)
 ```
@@ -272,7 +276,7 @@ run the offline version (Step 2). You can also show the earlier Gemini output in
 python -m pytest -q
 python scripts/eval.py --data data/unseen.jsonl --expected data/unseen_expected.json
 ```
-**Say:** "65 tests pass. On chats I never tuned on, the offline rules score 5 out of 13. Every
+**Say:** "80 tests pass. On chats I never tuned on, the offline rules score 5 out of 13. Every
 privacy check passes, but they don't learn new wording. That's why Gemini does the real
 learning."
 
@@ -291,7 +295,7 @@ A: The AI only suggests. `policy.py` checks every suggestion in code, and it loo
 health, money and religion words itself. In a real run Gemini forgot to flag a temple fact, and the code caught it.
 
 **Q: How does "forget" work everywhere?**
-A: There's one server-side database and no saved chat logs. The memory is deleted before the
+A: There's one server-side database and no saved chat logs in immediate mode (batch mode throws away waiting chats on forget). The memory is deleted before the
 reply. A tombstone stops the same chat re-adding it.
 
 **Q: How do updates work?**
