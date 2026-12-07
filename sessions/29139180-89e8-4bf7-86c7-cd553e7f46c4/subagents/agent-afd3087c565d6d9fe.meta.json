@@ -1,0 +1,1 @@
+{"agentType":"web-fetch","isBuiltIn":true,"description":"Read Gemini batch and pricing docs","toolUseId":"toolu_01TFfc7p3CYXEdXXqXpd3kcU","spawnDepth":1,"requestShape":"foreground","requestNonInteractive":true,"model":"claude-haiku-5-5","modelNotNamed":true,"pickedEffortModel":"claude-sonnet-5-5","finished":true}
